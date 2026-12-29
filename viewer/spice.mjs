@@ -515,13 +515,13 @@ export function circuit(deck, gmin = GMIN_DEFAULT) {
 
   // Current g * (v(c1) - v(c2)) flowing from n1 to n2.
   const stampGm = (J, n1, n2, c1, c2, g) => {
-    for (const [n, sn] of [[n1, 1], [n2, -1]]) for (const [c, sc] of [[c1, 1], [c2, -1]]) {
-      if (n !== '0' && c !== '0') J.add(nodeIdx[n], nodeIdx[c], sn * sc * g);
-    }
+    const i1 = nodeIdx[n1] ?? -1, i2 = nodeIdx[n2] ?? -1, j1 = nodeIdx[c1] ?? -1, j2 = nodeIdx[c2] ?? -1;
+    if (i1 >= 0) { if (j1 >= 0) J.add(i1, j1, g); if (j2 >= 0) J.add(i1, j2, -g); }
+    if (i2 >= 0) { if (j1 >= 0) J.add(i2, j1, -g); if (j2 >= 0) J.add(i2, j2, g); }
   };
 
   function evalFJ(x, t = null, dcOverrides = null, tranCtx = null, applyIc = false) {
-    const f = new Float64Array(dim), J = jac.clear(), state = {};
+    const f = new Float64Array(dim), J = jac.clear(), state = {}, timed = t !== null || !!tranCtx; // only .tran reads the charges
     for (let i = 0; i < nNodes; i++) { f[i] += gmin * x[i]; J.add(i, i, gmin); }
     if (applyIc && deck.ic) {
       const gIc = 1e6;
@@ -541,7 +541,7 @@ export function circuit(deck, gmin = GMIN_DEFAULT) {
       if (i2 >= 0) f[i2] -= cur;
     };
     const stampLinCap = (key, n1, n2, cval) => {
-      if (cval <= 0) return;
+      if (cval <= 0 || !timed) return;
       const dv = vNode(x, n1) - vNode(x, n2), qNow = cval * dv;
       state[`q:${key}`] = qNow;
       if (tranCtx) {
@@ -552,6 +552,7 @@ export function circuit(deck, gmin = GMIN_DEFAULT) {
 
     // Nonlinear charge qNow from n1 to n2; caps lists [c1, c2, dq/dv(c1, c2)].
     const stampCharge = (key, n1, n2, qNow, caps) => {
+      if (!timed) return;
       state[`q:${key}`] = qNow; state[`i:${key}`] = 0;
       if (!tranCtx) return;
       const ag0 = tranCtx.ag0, iNow = ag0 * qNow + tranCtx.hist[`q:${key}`];
