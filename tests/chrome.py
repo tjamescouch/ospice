@@ -19,7 +19,26 @@ def find() -> str | None:
     return os.environ.get("CHROME") or next((n for n in named if n), None) or (MAC if os.path.exists(MAC) else None)
 
 
+# Without a GPU, as in CI, a Vulkan that runs on the processor does the work: Chrome's own, or Mesa's. Which
+# flags reach it depends on the version, so run() keeps the first set that offers an adapter.
+SOFTWARE = [
+    ["--use-webgpu-adapter=swiftshader", "--enable-features=Vulkan", "--use-vulkan=swiftshader", "--disable-vulkan-surface"],
+    ["--use-webgpu-adapter=swiftshader", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+    ["--enable-features=Vulkan", "--use-angle=vulkan", "--disable-vulkan-surface", "--ignore-gpu-blocklist"],
+]
+
+
 def run(jobs: dict, timeout: float = 240) -> dict:
+    if not os.environ.get("OSPICE_SOFTWARE_GPU"):
+        return _run(jobs, timeout, [])
+    for flags in SOFTWARE:
+        out = _run(jobs, timeout, ["--no-sandbox", *flags])
+        if out["adapter"]:
+            break
+    return out
+
+
+def _run(jobs: dict, timeout: float, extra: list[str]) -> dict:
     done, answer = threading.Event(), {}
 
     class Handler(http.server.SimpleHTTPRequestHandler):
@@ -48,10 +67,7 @@ def run(jobs: dict, timeout: float = 240) -> dict:
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    # Without a GPU, as in CI, Chrome's software Vulkan does the work.
-    flags = ["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-background-timer-throttling", "--enable-unsafe-webgpu"]
-    if os.environ.get("OSPICE_SOFTWARE_GPU"):
-        flags += ["--no-sandbox", "--use-webgpu-adapter=swiftshader", "--enable-features=Vulkan"]
+    flags = ["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-background-timer-throttling", "--enable-unsafe-webgpu", *extra]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
         chrome = subprocess.Popen([find(), *flags, f"--user-data-dir={home}", f"http://127.0.0.1:{server.server_port}/tests/gpu.html"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
