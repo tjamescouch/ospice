@@ -48,6 +48,7 @@ Smooth from weak to strong inversion with charge-conserving terminal charges sum
 | --- | --- |
 | `sel/` | Symbolic semiconductor physics (`devices.sel`), Millar co-content (`cocontent.sel`), 2,048-circuit ensemble (`ensemble.sel`, `live.sel`), and digital buck law (`buck.sel`) |
 | `src/ospice.py` | Reference Python SPICE parser, MNA `.op`/`.dc`/`.ac`/`.tran`, and adjoint `.noise`/`.sens` |
+| `src/equations.py` | The circuit equations and their Jacobian as arrays, for `src/ospice.py`: each device law is evaluated once per Newton iteration for all its devices |
 | `src/optimize.py` | Differentiable `.optimize` circuit sizing via L-BFGS-B |
 | `src/live.py` | Lowers `sel/` through `sel2metal` to `viewer/devices.sel.mjs` and WebGPU WGSL shaders |
 | `src/buck.py` | Compiles `sel/buck.sel` via `sel2rtl` into `viewer/buck.cir` |

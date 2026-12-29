@@ -2,6 +2,7 @@
 // frequency point that shares the sparsity pattern.
 
 const PIVOT_ORDER = 1e-3;    // an ordering pivot is at least this fraction of its column
+const PIVOT_DIAGONAL = 0.1; // a diagonal one this large is taken without looking further: it keeps a symmetric pattern symmetric, so less fills in
 const PIVOT_REPLAY = 1e-7;   // a replayed one may shrink to this before the matrix is ordered again
 const TINY = 1e-30;          // stands in for the pivot of a singular column
 
@@ -49,63 +50,79 @@ export class SparseLU {
   #order(vr, vi) {
     const n = this.n, {row, col} = this.pattern, m = row.length;
     this.orderings++;
-    // rows[r] maps a column to a slot of (re, im); cols[c] holds the rows present in column c.
+    // Row r holds slots rowSlot[r] of (re, im) at columns rowCol[r]; column c has the same entries at rows colRow[c].
     let re = new Float64Array(4 * m + 64), im = new Float64Array(4 * m + 64), used = m;
     re.set(vr.subarray(0, m)); if (vi) im.set(vi.subarray(0, m));
     const fresh = () => {
       if (used === re.length) { const a = new Float64Array(2 * used), b = new Float64Array(2 * used); a.set(re); b.set(im); re = a; im = b; }
       return used++;
     };
-    const rows = Array.from({length: n}, () => new Map()), cols = Array.from({length: n}, () => new Set()), size = new Int32Array(n);
-    for (let s = 0; s < m; s++) { rows[row[s]].set(col[s], s); cols[col[s]].add(row[s]); }
+    const lists = () => Array.from({length: n}, () => []), rowCol = lists(), rowSlot = lists(), colRow = lists(), colSlot = lists(), size = new Int32Array(n);
+    const enter = (r, c, e) => { rowCol[r].push(c); rowSlot[r].push(e); colRow[c].push(r); colSlot[c].push(e); };
+    const drop = (keys, slots, k) => {
+      let i = keys.indexOf(k);
+      for (const end = keys.length - 1; i < end; i++) { keys[i] = keys[i + 1]; slots[i] = slots[i + 1]; }
+      keys.pop(); slots.pop();
+    };
+    for (let s = 0; s < m; s++) enter(row[s], col[s], s);
     const rowAt = new Int32Array(n).fill(-1), colAt = new Int32Array(n).fill(-1), prow = new Int32Array(n), pcol = new Int32Array(n);
-    for (let c = 0; c < n; c++) size[c] = cols[c].size;
-    const lower = [], upper = [], near = new Int32Array(4), NONE = 1 << 30;
+    for (let c = 0; c < n; c++) size[c] = colRow[c].length;
+    const lower = [], upper = [], near = new Int32Array(4), few = new Int32Array(4), where = new Int32Array(n), NONE = 1 << 30;
     let bestR = -1, bestC = -1, bestRel = 0, least = Infinity;
     const consider = c => {
+      const at = colRow[c], slots = colSlot[c];
       let big = 0;
-      for (const r of cols[c]) { const e = rows[r].get(c), a = Math.abs(re[e]) + Math.abs(im[e]); if (a > big) big = a; }
+      for (let i = 0; i < at.length; i++) { const e = slots[i], a = Math.abs(re[e]) + Math.abs(im[e]); if (a > big) big = a; }
       if (!(big > 0)) return;
-      for (const r of cols[c]) {
-        const e = rows[r].get(c), rel = (Math.abs(re[e]) + Math.abs(im[e])) / big;
-        if (rel < PIVOT_ORDER) continue;
-        const cost = (size[c] - 1) * (rows[r].size - 1);
-        if (cost < least || (cost === least && rel > bestRel)) { least = cost; bestR = r; bestC = c; bestRel = rel; }
-      }
+      const take = (i, enough) => {
+        const e = slots[i], rel = (Math.abs(re[e]) + Math.abs(im[e])) / big;
+        if (rel < enough) return false;
+        const cost = (size[c] - 1) * (rowCol[at[i]].length - 1);
+        if (cost < least || (cost === least && rel > bestRel)) { least = cost; bestR = at[i]; bestC = c; bestRel = rel; }
+        return true;
+      };
+      const diagonal = at.indexOf(c);
+      if (diagonal >= 0 && take(diagonal, PIVOT_DIAGONAL)) return;
+      for (let i = 0; i < at.length; i++) take(i, PIVOT_ORDER);
     };
     for (let k = 0; k < n; k++) {
       // Look at the four emptiest columns; more rarely finds a better pivot.
       bestR = -1; least = Infinity;
-      for (let t = 0; t < 4; t++) {
-        let c = -1, small = NONE;
-        for (let i = 0; i < n; i++) if (size[i] < small) { small = size[i]; c = i; }
-        near[t] = c;
-        if (c < 0) break;
-        consider(c);
-        if (least <= (small - 1) * (small - 1)) { near[t] = -1; break; }
-        size[c] += NONE;                              // set aside while looking for the next
+      few.fill(NONE);
+      for (let i = 0; i < n; i++) {
+        const s = size[i];
+        if (s >= few[3]) continue;
+        let t = 3;
+        for (; t > 0 && s < few[t - 1]; t--) { few[t] = few[t - 1]; near[t] = near[t - 1]; }
+        few[t] = s; near[t] = i;
       }
-      for (let t = 0; t < 4 && near[t] >= 0; t++) size[near[t]] -= NONE;
+      for (let t = 0; t < 4 && few[t] < NONE; t++) {
+        consider(near[t]);
+        if (least <= (few[t] - 1) * (few[t] - 1)) break;
+      }
       if (bestR < 0) for (let c = 0; c < n && bestR < 0; c++) if (colAt[c] < 0) consider(c);
       if (bestR < 0) {                                // singular: pair up what is left
         bestR = rowAt.indexOf(-1); bestC = colAt.indexOf(-1);
-        if (!rows[bestR].has(bestC)) { const e = fresh(); re[e] = im[e] = 0; rows[bestR].set(bestC, e); cols[bestC].add(bestR); }
+        if (!rowCol[bestR].includes(bestC)) { const e = fresh(); re[e] = im[e] = 0; enter(bestR, bestC, e); }
       }
-      const pr = bestR, pc = bestC, pivotRow = rows[pr], pe = pivotRow.get(pc), da = re[pe], db = im[pe], den = da * da + db * db || TINY;
+      const pr = bestR, pc = bestC, ucol = rowCol[pr], uval = rowSlot[pr], pe = uval[ucol.indexOf(pc)], da = re[pe], db = im[pe], den = da * da + db * db || TINY;
       rowAt[pr] = k; colAt[pc] = k; prow[k] = pr; pcol[k] = pc;
-      pivotRow.delete(pc); cols[pc].delete(pr);
-      const ucol = Int32Array.from(pivotRow.keys()), uval = Int32Array.from(pivotRow.values());
-      lower.push(Int32Array.from(cols[pc])); upper.push(ucol);
-      for (const c of ucol) { cols[c].delete(pr); size[c]--; }
-      for (const r of lower[k]) {
-        const target = rows[r], x = target.get(pc), fa = (re[x] * da + im[x] * db) / den, fb = (im[x] * da - re[x] * db) / den;
-        target.delete(pc);
+      drop(ucol, uval, pc); drop(colRow[pc], colSlot[pc], pr);
+      const below = colRow[pc], slots = colSlot[pc];
+      lower.push(below); upper.push(ucol);
+      for (const c of ucol) { drop(colRow[c], colSlot[c], pr); size[c]--; }
+      for (let t = 0; t < below.length; t++) {
+        const r = below[t], x = slots[t], fa = (re[x] * da + im[x] * db) / den, fb = (im[x] * da - re[x] * db) / den;
+        const cols = rowCol[r], vals = rowSlot[r];
+        drop(cols, vals, pc);
+        for (let i = 0; i < cols.length; i++) where[cols[i]] = vals[i] + 1;
         for (let i = 0; i < ucol.length; i++) {
           const c = ucol[i], u = uval[i];
-          let e = target.get(c);
-          if (e === undefined) { e = fresh(); re[e] = im[e] = 0; target.set(c, e); cols[c].add(r); size[c]++; }
+          let e = where[c] - 1;
+          if (e < 0) { e = fresh(); re[e] = im[e] = 0; enter(r, c, e); size[c]++; }
           re[e] -= fa * re[u] - fb * im[u]; im[e] -= fa * im[u] + fb * re[u];
         }
+        for (let i = 0; i < cols.length; i++) where[cols[i]] = 0;
       }
       size[pc] = NONE;
     }
