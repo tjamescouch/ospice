@@ -126,34 +126,53 @@ export class SparseLU {
   }
 
   // Left-looking numeric factorization on the recorded pattern. False if a pivot has become too small.
-  #replay(vr, vi, limit) {
-    const n = this.n, {Lp, Li, Up, Ui, Ap, As, Ar, Lr, Lm, Ur, Um, Dr, Dm, wr, wm} = this.plan;
-    this.complex = !!vi;
+  // The real and complex loops are apart because this is where the time goes.
+  #replay(vr, vi, limit) { this.complex = !!vi; return vi ? this.#replayComplex(vr, vi, limit) : this.#replayReal(vr, limit); }
+
+  #replayReal(vr, limit) {
+    const n = this.n, {Lp, Li, Up, Ui, Ap, As, Ar, Lr, Ur, Dr, wr} = this.plan;
     for (let j = 0; j < n; j++) {
-      for (let p = Up[j]; p < Up[j + 1]; p++) { wr[Ui[p]] = 0; wm[Ui[p]] = 0; }
-      for (let p = Lp[j]; p < Lp[j + 1]; p++) { wr[Li[p]] = 0; wm[Li[p]] = 0; }
-      wr[j] = 0; wm[j] = 0;
-      for (let p = Ap[j]; p < Ap[j + 1]; p++) wr[Ar[p]] = vr[As[p]];
-      if (vi) for (let p = Ap[j]; p < Ap[j + 1]; p++) wm[Ar[p]] = vi[As[p]];
-      for (let p = Up[j]; p < Up[j + 1]; p++) {
-        const k = Ui[p], xr = wr[k];
-        Ur[p] = xr;
-        if (vi) {
-          const xm = wm[k];
-          Um[p] = xm;
-          if (xr !== 0 || xm !== 0) for (let q = Lp[k]; q < Lp[k + 1]; q++) { const i = Li[q]; wr[i] -= Lr[q] * xr - Lm[q] * xm; wm[i] -= Lr[q] * xm + Lm[q] * xr; }
-        } else if (xr !== 0) for (let q = Lp[k]; q < Lp[k + 1]; q++) wr[Li[q]] -= Lr[q] * xr;
+      const u0 = Up[j], u1 = Up[j + 1], l0 = Lp[j], l1 = Lp[j + 1];
+      for (let p = Ap[j], end = Ap[j + 1]; p < end; p++) wr[Ar[p]] = vr[As[p]];
+      for (let p = u0; p < u1; p++) {
+        const k = Ui[p], x = wr[k];
+        wr[k] = 0; Ur[p] = x;
+        if (x !== 0) for (let q = Lp[k], end = Lp[k + 1]; q < end; q++) wr[Li[q]] -= Lr[q] * x;
       }
-      let dr = wr[j], dm = vi ? wm[j] : 0, big = 0;
-      for (let p = Lp[j]; p < Lp[j + 1]; p++) { const i = Li[p], a = Math.abs(wr[i]) + (vi ? Math.abs(wm[i]) : 0); if (a > big) big = a; }
-      const mag = Math.abs(dr) + Math.abs(dm);
-      if (limit > 0 && !(mag > limit * big && mag > 0)) return false;
-      if (!(mag > 0)) dr = TINY;
-      Dr[j] = dr; Dm[j] = dm;
-      if (vi) {
-        const den = dr * dr + dm * dm || TINY;
-        for (let p = Lp[j]; p < Lp[j + 1]; p++) { const a = wr[Li[p]], b = wm[Li[p]]; Lr[p] = (a * dr + b * dm) / den; Lm[p] = (b * dr - a * dm) / den; }
-      } else for (let p = Lp[j]; p < Lp[j + 1]; p++) Lr[p] = wr[Li[p]] / dr;
+      let d = wr[j], big = 0;
+      wr[j] = 0;
+      for (let p = l0; p < l1; p++) { const a = Math.abs(wr[Li[p]]); if (a > big) big = a; }
+      const mag = Math.abs(d);
+      if (limit > 0 && !(mag > limit * big && mag > 0)) { wr.fill(0); return false; }
+      if (!(mag > 0)) d = TINY;
+      Dr[j] = d;
+      for (let p = l0; p < l1; p++) { const i = Li[p]; Lr[p] = wr[i] / d; wr[i] = 0; }
+    }
+    return true;
+  }
+
+  #replayComplex(vr, vi, limit) {
+    const n = this.n, {Lp, Li, Up, Ui, Ap, As, Ar, Lr, Lm, Ur, Um, Dr, Dm, wr, wm} = this.plan;
+    for (let j = 0; j < n; j++) {
+      const u0 = Up[j], u1 = Up[j + 1], l0 = Lp[j], l1 = Lp[j + 1];
+      for (let p = Ap[j], end = Ap[j + 1]; p < end; p++) { const i = Ar[p], s = As[p]; wr[i] = vr[s]; wm[i] = vi[s]; }
+      for (let p = u0; p < u1; p++) {
+        const k = Ui[p], x = wr[k], y = wm[k];
+        wr[k] = 0; wm[k] = 0; Ur[p] = x; Um[p] = y;
+        if (x !== 0 || y !== 0) for (let q = Lp[k], end = Lp[k + 1]; q < end; q++) {
+          const i = Li[q], a = Lr[q], b = Lm[q];
+          wr[i] -= a * x - b * y; wm[i] -= a * y + b * x;
+        }
+      }
+      let c = wr[j], d = wm[j], big = 0;
+      wr[j] = 0; wm[j] = 0;
+      for (let p = l0; p < l1; p++) { const i = Li[p], a = Math.abs(wr[i]) + Math.abs(wm[i]); if (a > big) big = a; }
+      const mag = Math.abs(c) + Math.abs(d);
+      if (limit > 0 && !(mag > limit * big && mag > 0)) { wr.fill(0); wm.fill(0); return false; }
+      if (!(mag > 0)) c = TINY;
+      Dr[j] = c; Dm[j] = d;
+      const den = c * c + d * d || TINY;
+      for (let p = l0; p < l1; p++) { const i = Li[p], a = wr[i], b = wm[i]; Lr[p] = (a * c + b * d) / den; Lm[p] = (b * c - a * d) / den; wr[i] = 0; wm[i] = 0; }
     }
     return true;
   }
