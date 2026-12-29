@@ -27,8 +27,26 @@ def edit(text: str, *steps) -> str:
     return out["text"]
 
 
+SWITCHES = """* a switch with four pins, one worked by a current, and both kinds of expression source
+V1 a 0 10
+VC k 0 PULSE(0 5 1u 1u 1u 5u 12u)
+S1 a b k 0 SW1
+R1 b s 1k
+VS s 0 0
+W1 a c VS SW2
+R2 c 0 1k
+B1 d 0 V=v(b)*2
+R3 d 0 1k
+B2 0 e I=v(c)/1k
+R4 e 0 1k
+.model SW1 SW(VT=2.5 VH=0.5 RON=10 ROFF=10meg)
+.model SW2 CSW(IT=2m IH=1m RON=10 ROFF=10meg)
+.tran 50n 24u
+.end"""
+
+
 def corpus() -> list[str]:
-    return [*PRESETS.values(), *(fuzz_decks.deck(i).text for i in range(250))]
+    return [*PRESETS.values(), SWITCHES, *(fuzz_decks.deck(i).text for i in range(250))]
 
 
 def test_the_drawing_is_the_netlist():

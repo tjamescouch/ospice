@@ -1356,7 +1356,7 @@ function drawHistograms() {
   });
   const limited = r.targets.some(t => t.op), apart = r.targets.map(t => show(t, t.apart).trim()).join(', ');
   readoutEl.textContent = `${limited ? `yield ${(100 * r.pass / r.trials).toFixed(2)} % (${r.pass} of ${r.trials})` : `${r.trials} trials, no limits set`} in ${(r.ms / 1000).toFixed(2)} s`
-    + `\n${r.batch ? `WebGPU, 32-bit; ${r.compared} trials checked in double precision differ by up to ${apart}` : `no WebGPU here: double precision, ${r.trials} of ${r.asked} trials`}`
+    + `\n${r.batch ? `WebGPU, 32-bit; ${r.compared} trials checked in double precision differ by up to ${apart}` : `${r.beyond ? `${r.beyond}, which the WebGPU solver does not have` : 'no WebGPU here'}: double precision, ${r.trials} of ${r.asked} trials`}`
     + (r.redone ? `\n${r.redone} trials redone in double precision` : '') + (r.unsolved ? `\n${r.unsolved} trials not solved, counted as failures` : '')
     + (r.given ? '' : '\nno .mc line: every R, C and L within 5 %');
 }

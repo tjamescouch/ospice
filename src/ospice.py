@@ -6,8 +6,8 @@
 
 Supports R, C, L, K (mutual inductance / transformers), V, I (DC/AC/SIN/PULSE/PWL),
 E (VCVS), G (VCCS), F (CCCS), H (CCVS), D (Shockley + Zener BV/IBV + CJO/TT),
-M (NMOS/PMOS Level-1 + CGS/CGD/CBD), J (NJF/PJF JFET), Q (NPN/PNP Ebers-Moll + CJE/CJC/TF/TR),
-.subckt / .ends + X hierarchical subcircuits, .param, .ic, and adjoint .sens / .noise.
+M (NMOS/PMOS Level-1 with bulk junctions and Meyer capacitances, or EKV-style), J (NJF/PJF JFET), Q (NPN/PNP Gummel-Poon),
+B (expression sources), S and W (switches), .temp, .nodeset, .tran uic, .subckt / .ends + X hierarchical subcircuits, .param, .ic, and adjoint .sens / .noise.
 """
 from __future__ import annotations
 
@@ -23,15 +23,19 @@ import jax.numpy as jnp
 import numpy as np
 import sel
 
+import expr
+import models as cards
+from models import BOLTZMANN_K, EPS_OX, Q_ELEM
+
 HERE = pathlib.Path(__file__).resolve().parent.parent
 DRIFT = 1e-5        # worst allowed nodal KCL imbalance (amperes)
-BOLTZMANN_K = 1.380649e-23
-Q_ELEM = 1.602176634e-19
 TEMP_K = 300.15      # SPICE's default 27 C, for junctions and noise alike
 VT_NOM = BOLTZMANN_K * TEMP_K / Q_ELEM
 NO_BREAKDOWN = (100.0, 0.0, 0.0)  # bv, ibv, hasBv for diode_i_z
 # Functions of the same arguments that are always wanted together, compiled as one so they share work.
 BUNDLES = {
+    "diode_all": ["diode_id", "diode_gd", "diode_qd", "diode_cd"],
+    "mos_meyer": ["mos_cgs", "mos_cgd", "mos_cgb"],
     "bjt_currents": ["bjt_ic", "bjt_ib", "bjt_ic_be", "bjt_ic_bc", "bjt_ib_be", "bjt_ib_bc"],
     "bjt_base_charge": ["bjt_qbe", "bjt_cbe_be", "bjt_cbe_bc"],
     "ekv_channel": ["ekv_ids", "ekv_gg", "ekv_gd", "ekv_gs", "ekv_gb"],
@@ -39,7 +43,7 @@ BUNDLES = {
 }
 # .tran step control: truncation error of each charge or flux, and interpolation error of each
 # output, both relative to the largest value that quantity has reached.
-TRAN_RELTOL, INTERP_RELTOL, Q_FLOOR = 2e-5, 1e-3, 1e-18
+TRAN_RELTOL, INTERP_RELTOL, Q_FLOOR = 1e-5, 1e-3, 1e-18
 VT_300K = 0.025852  # kT/q at 300 K, used only by the precompiled ensemble (sel/ensemble.sel)
 GMIN_DEFAULT = 1e-12
 
@@ -241,6 +245,7 @@ class Element:
     model: str = ""
     ref: str = ""
     ref2: str = ""
+    expr: Any = None           # a B source's expression, see expr.py
     dc: float = 0.0
     ac_mag: float = 0.0
     ac_phase_deg: float = 0.0
@@ -257,6 +262,10 @@ class Deck:
     params: dict[str, float]
     ic: dict[str, float] = field(default_factory=dict)
     options: dict[str, str] = field(default_factory=dict)
+    nodeset: dict[str, float] = field(default_factory=dict)
+    temp: float = TEMP_K       # of the circuit, and what the .model cards were measured at, in kelvin
+    tnom: float = TEMP_K
+    tran: dict[str, Any] = field(default_factory=dict)      # start, max and uic of the .tran line
     optimize: tuple[list[Any], list[Any]] | None = None     # parts and targets, see optimize.py
 
 
@@ -302,41 +311,88 @@ def _norm_node(n: str) -> str:
     return "0" if nl in ("0", "gnd") else nl
 
 
-def _parse_elem_line(line: str, params: dict[str, float]) -> Element:
+KV = re.compile(r"([A-Za-z_]\w*)\s*=\s*([^\s,]+)")
+FLAGS = {"off", "on"}
+
+
+def _tail(lead: str, toks: list[str], params: dict[str, float], line: str) -> dict[str, float]:
+    """What follows an element's value or model: an area, then name=value settings. Anything ospice would have to ignore is refused."""
+    extra: dict[str, float] = {}
+    for tok in toks:
+        k, eq, v = tok.lower().partition("=")
+        if eq and lead == "R" and k in ("noisy", "ac") or not eq and k in FLAGS and lead in "DQJMS":
+            continue             # nothing here depends on these but where Newton starts
+        if eq and k == "ic" and lead in "DQJM":
+            raise ValueError(f"Unsupported IC on a device: {line}")
+        if eq and k not in cards.INSTANCE.get(lead, ()) or not eq and (lead not in "DQJ" or "area" in extra):
+            raise ValueError(f"Unsupported setting {tok!r}: {line}")
+        extra[k if eq else "area"] = parse_val(v if eq else tok, params)
+    return extra
+
+
+def _model_at(toks: list[str], lead: str, models: dict[str, Any]) -> int:
+    """Where the model's name stands on a Q or M line: a fourth node may come before it."""
+    fourth = len(toks) > 5 and "=" not in toks[5]
+    if lead == "M":
+        return 5 if fourth else 4
+    return 5 if fourth and toks[4].lower() not in models and toks[5].lower() in models else 4
+
+
+def _split(line: str) -> list[str]:
+    return re.sub(r"\s*=\s*", "=", line).split()
+
+
+def _parse_elem_line(line: str, params: dict[str, float], models: dict[str, Any] | None = None) -> Element:
+    models = models or {}
     lead = line[0].upper()
-    toks = line.split()
+    toks = _split(line)
     name = toks[0].lower()
+    nodes = lambda n: [_norm_node(t) for t in toks[1:1 + n]]
+    if len(toks) < {"R": 4, "C": 4, "L": 4, "K": 4, "V": 3, "I": 3, "D": 3, "J": 4, "M": 5, "Q": 4, "E": 6, "G": 6, "F": 5, "H": 5, "B": 4, "S": 6, "W": 5}.get(lead, 0):
+        raise ValueError(f"Cannot parse an incomplete element line: {line}")
     if lead in ("R", "C", "L"):
-        return Element(lead, name, [_norm_node(toks[1]), _norm_node(toks[2])], val=parse_val(toks[3], params))
+        return Element(lead, name, nodes(2), val=parse_val(toks[3], params), extra=_tail(lead, toks[4:], params, line))
     if lead == "K":
         # Kname L1 L2 coupling
         return Element("K", name, [], ref=toks[1].lower(), ref2=toks[2].lower(), val=parse_val(toks[3], params))
     if lead in ("V", "I"):
         rest = line.split(None, 3)[3] if len(toks) > 3 else "0"
         dc_v, ac_m, ac_p, wave = _parse_source_spec(rest, params)
-        return Element(lead, name, [_norm_node(toks[1]), _norm_node(toks[2])], val=dc_v, dc=dc_v, ac_mag=ac_m, ac_phase_deg=ac_p, wave=wave)
+        return Element(lead, name, nodes(2), val=dc_v, dc=dc_v, ac_mag=ac_m, ac_phase_deg=ac_p, wave=wave)
     if lead == "D":
-        return Element("D", name, [_norm_node(toks[1]), _norm_node(toks[2])], model=toks[3].lower() if len(toks) > 3 else "d_default")
+        return Element("D", name, nodes(2), model=toks[3].lower() if len(toks) > 3 else "d_default", extra=_tail("D", toks[4:], params, line))
     if lead == "J":
-        pos = [t for t in toks[1:] if "=" not in t]
-        return Element("J", name, [_norm_node(pos[0]), _norm_node(pos[1]), _norm_node(pos[2])], model=pos[3].lower() if len(pos) > 3 else "njf_default")
+        return Element("J", name, nodes(3), model=toks[4].lower() if len(toks) > 4 else "njf_default", extra=_tail("J", toks[5:], params, line))
     if lead == "M":
-        kv = dict((k.lower(), parse_val(v, params)) for k, v in re.findall(r"([A-Za-z_]\w*)\s*=\s*([^\s]+)", line))
-        pos = [t for t in toks[1:] if "=" not in t]
-        if len(pos) >= 5:
-            nd, ng, ns, nb, mname = _norm_node(pos[0]), _norm_node(pos[1]), _norm_node(pos[2]), _norm_node(pos[3]), pos[4].lower()
-        else:
-            nd, ng, ns, mname = _norm_node(pos[0]), _norm_node(pos[1]), _norm_node(pos[2]), pos[3].lower()
-            nb = ns
-        return Element("M", name, [nd, ng, ns, nb], model=mname, extra=kv)
+        at = _model_at(toks, lead, models)
+        nd, ng, ns = nodes(3)
+        return Element("M", name, [nd, ng, ns, _norm_node(toks[4]) if at == 5 else ns], model=toks[at].lower(), extra=_tail("M", toks[at + 1:], params, line))
     if lead == "Q":
-        pos = [t for t in toks[1:] if "=" not in t]
-        return Element("Q", name, [_norm_node(pos[0]), _norm_node(pos[1]), _norm_node(pos[2])], model=pos[3].lower() if len(pos) > 3 else "npn_default")
+        if len(toks) < 5:
+            return Element("Q", name, nodes(3), model="npn_default")
+        at = _model_at(toks, lead, models)
+        return Element("Q", name, nodes(at - 1), model=toks[at].lower(), extra=_tail("Q", toks[at + 1:], params, line))
     if lead in ("E", "G"):
-        return Element(lead, name, [_norm_node(toks[1]), _norm_node(toks[2]), _norm_node(toks[3]), _norm_node(toks[4])], val=parse_val(toks[5], params))
+        return Element(lead, name, nodes(4), val=parse_val(toks[5], params))
     if lead in ("F", "H"):
         # Fname n+ n- Vsense gain
-        return Element(lead, name, [_norm_node(toks[1]), _norm_node(toks[2])], ref=toks[3].lower(), val=parse_val(toks[4], params))
+        return Element(lead, name, nodes(2), ref=toks[3].lower(), val=parse_val(toks[4], params))
+    if lead == "B":
+        m = re.match(r"([vi])\s*=\s*(.+)$", line.split(None, 3)[3].strip(), flags=re.I)
+        if not m:
+            raise ValueError(f"A B source needs v=<expression> or i=<expression>: {line}")
+        text = m.group(2).strip()
+        if text[0] in "{'" and text[-1] in "}'":
+            text = text[1:-1]
+        e = expr.parse(text, params)
+        return Element("B", name, nodes(2), ref=m.group(1).lower(), expr=e)
+    if lead in ("S", "W"):
+        n = 4 if lead == "S" else 2
+        at = n + 1 if lead == "S" else n + 2
+        state = toks[at + 1].lower() if len(toks) > at + 1 else "off"
+        if state not in FLAGS or len(toks) > at + 2:
+            raise ValueError(f"Unsupported: a switch takes a model and ON or OFF: {line}")
+        return Element("S", name, nodes(n), model=toks[at].lower(), ref=toks[3].lower() if lead == "W" else "", extra={"on": float(state == "on")})
     raise ValueError(f"Unsupported SPICE element line: {line}")
 
 
@@ -345,15 +401,17 @@ def _expand_subckts(
     subckts: dict[str, tuple[list[str], list[str]]],
     prefix: str = "",
     node_map: dict[str, str] | None = None,
+    models: dict[str, Any] | None = None,
+    everywhere: frozenset[str] = frozenset(),
 ) -> list[str]:
     out: list[str] = []
-    nmap = node_map or {}
+    nmap = {n: n for n in everywhere} | (node_map or {})     # .global nodes have one name throughout
     map_n = lambda raw: "0" if _norm_node(raw) == "0" else nmap.get(_norm_node(raw), f"{prefix}{_norm_node(raw)}" if prefix else _norm_node(raw))
     map_el = lambda raw: f"{raw[0]}{prefix}{raw[1:].lower()}" if prefix else raw.lower()
 
     for line in lines:
         lead = line[0].upper()
-        toks = line.split()
+        toks = _split(line)
         if lead == "X":
             inst = toks[0][1:].lower()
             pos = [t for t in toks[1:] if "=" not in t]
@@ -366,7 +424,7 @@ def _expand_subckts(
                 raise ValueError(f"Subckt {sub_name} expects {len(ports)} ports, got {len(actual_nodes)}")
             child_map = {p: map_n(a) for p, a in zip(ports, actual_nodes)}
             child_pref = f"{prefix}{inst}_"
-            out.extend(_expand_subckts(body, subckts, prefix=child_pref, node_map=child_map))
+            out.extend(_expand_subckts(body, subckts, prefix=child_pref, node_map=child_map, models=models, everywhere=everywhere))
         else:
             # Rewrite element name, node tokens, and inductor/vsource references
             ename = map_el(toks[0])
@@ -377,21 +435,24 @@ def _expand_subckts(
                 out.append(f"{ename} {map_n(toks[1])} {map_n(toks[2])} {rest}")
             elif lead == "D":
                 out.append(f"{ename} {map_n(toks[1])} {map_n(toks[2])} {' '.join(toks[3:])}")
-            elif lead in ("Q", "J"):
-                out.append(f"{ename} {map_n(toks[1])} {map_n(toks[2])} {map_n(toks[3])} {' '.join(toks[4:])}")
-            elif lead == "M":
-                pos = [t for t in toks[1:] if "=" not in t]
-                kvs = [t for t in toks[1:] if "=" in t]
-                if len(pos) >= 5:
-                    out.append(f"{ename} {map_n(pos[0])} {map_n(pos[1])} {map_n(pos[2])} {map_n(pos[3])} {pos[4]} {' '.join(kvs)}")
-                else:
-                    out.append(f"{ename} {map_n(pos[0])} {map_n(pos[1])} {map_n(pos[2])} {pos[3]} {' '.join(kvs)}")
+            elif lead in ("Q", "J", "M"):
+                n = _model_at(toks, lead, models or {}) if lead in "QM" and len(toks) > 4 else 4
+                out.append(" ".join([ename, *map(map_n, toks[1:n]), *toks[n:]]))
+            elif lead == "S":
+                out.append(" ".join([ename, *map(map_n, toks[1:5]), *toks[5:]]))
+            elif lead == "W":
+                out.append(" ".join([ename, *map(map_n, toks[1:3]), map_el(toks[3]), *toks[4:]]))
+            elif lead == "B":
+                own = lambda m: f"{m[1]}({','.join((map_n if m[1] in 'vV' else map_el)(n) for n in m.groups()[1:] if n)})"
+                out.append(f"{ename} {map_n(toks[1])} {map_n(toks[2])} {re.sub(r'(?<![A-Za-z0-9_])' + expr.PROBE.pattern, lambda m: ' ' + own(m), line.split(None, 3)[3], flags=re.I)}")
             elif lead in ("E", "G"):
                 out.append(f"{ename} {map_n(toks[1])} {map_n(toks[2])} {map_n(toks[3])} {map_n(toks[4])} {' '.join(toks[5:])}")
             elif lead in ("F", "H"):
                 out.append(f"{ename} {map_n(toks[1])} {map_n(toks[2])} {map_el(toks[3])} {' '.join(toks[4:])}")
             elif lead == "K":
                 out.append(f"{ename} {map_el(toks[1])} {map_el(toks[2])} {toks[3]}")
+            else:
+                raise ValueError(f"Unsupported SPICE element line: {line}")
     return out
 
 
@@ -418,7 +479,21 @@ def parse_deck(text: str) -> Deck:
     models: dict[str, tuple[str, dict[str, float]]] = {}
     analyses: list[tuple[str, tuple[Any, ...]]] = []
     ic: dict[str, float] = {}
+    nodeset: dict[str, float] = {}
     options: dict[str, str] = {}
+    temps: dict[str, float] = {}
+    tran: dict[str, Any] = {}
+    everywhere: set[str] = set()
+
+    def add_model(line: str) -> None:
+        m = re.match(r"\.model\s+(\S+)\s+([A-Za-z0-9_]+)\s*\(?([^)]*)\)?", line, flags=re.I)
+        if not m:
+            raise ValueError(f"Cannot parse the model: {line}")
+        name, mtype = m.group(1).lower(), m.group(2).lower()
+        mpars = {k.lower(): parse_val(v, params) for k, v in re.findall(r"([A-Za-z_]\w*)\s*=\s*([^\s,)]+)", m.group(3))}
+        if models.setdefault(name, (mtype, mpars)) != (mtype, mpars):
+            raise ValueError(f"Unsupported: .model {name} is given twice, differently")
+
     subckts: dict[str, tuple[list[str], list[str]]] = {}
     top_elem_lines: list[str] = []
     optimize: tuple[list[Any], list[Any]] | None = None
@@ -438,10 +513,7 @@ def parse_deck(text: str) -> Deck:
             continue
         if cur_sub is not None:
             if line.lower().startswith(".model"):
-                m = re.match(r"\.model\s+(\S+)\s+([A-Za-z0-9_]+)\s*\(?([^)]*)\)?", line, flags=re.I)
-                if m:
-                    mpars = {k.lower(): parse_val(v, params) for k, v in re.findall(r"([A-Za-z_]\w*)\s*=\s*([^\s,)]+)", m.group(3))}
-                    models[m.group(1).lower()] = (m.group(2).lower(), mpars)
+                add_model(line)
             else:
                 cur_sub[2].append(line)
             continue
@@ -456,14 +528,20 @@ def parse_deck(text: str) -> Deck:
                     params[kv[0].lower()] = parse_val(kv[1], params)
             elif cmd in (".option", ".options"):
                 options.update((k.lower(), v.lower()) for k, v in re.findall(r"([A-Za-z_]\w*)\s*=\s*([^\s]+)", line))
-            elif cmd == ".ic":
+                temps.update({k: parse_val(options[k], params) for k in ("temp", "tnom") if k in options})
+            elif cmd in (".ic", ".nodeset"):
                 for nm, val_s in re.findall(r"v\s*\(\s*([^)]+)\s*\)\s*=\s*([^\s]+)", line, flags=re.I):
-                    ic[_norm_node(nm.strip())] = parse_val(val_s, params)
+                    (ic if cmd == ".ic" else nodeset)[_norm_node(nm.strip())] = parse_val(val_s, params)
+            elif cmd == ".temp":
+                if len(toks) != 2:
+                    raise ValueError(f"Unsupported .temp with several temperatures: {line}")
+                temps["temp"] = parse_val(toks[1], params)
+            elif cmd == ".global":
+                everywhere.update(map(_norm_node, toks[1:]))
+            elif cmd in (".lib", ".include", ".inc", ".if", ".func"):
+                raise ValueError(f"Unsupported {cmd}: {line}")
             elif cmd == ".model":
-                m = re.match(r"\.model\s+(\S+)\s+([A-Za-z0-9_]+)\s*\(?([^)]*)\)?", line, flags=re.I)
-                if m:
-                    mpars = {k.lower(): parse_val(v, params) for k, v in re.findall(r"([A-Za-z_]\w*)\s*=\s*([^\s,)]+)", m.group(3))}
-                    models[m.group(1).lower()] = (m.group(2).lower(), mpars)
+                add_model(line)
             elif cmd in (".optimize", ".optimise"):
                 from optimize import parse
                 parts, targets = parse(line, params)
@@ -480,6 +558,8 @@ def parse_deck(text: str) -> Deck:
             elif cmd == ".ac" and len(toks) >= 5:
                 analyses.append(("ac", (toks[1].lower(), int(round(parse_val(toks[2], params))), parse_val(toks[3], params), parse_val(toks[4], params))))
             elif cmd == ".tran" and len(toks) >= 3:
+                rest = [t for t in toks[3:] if t.lower() != "uic"]
+                tran = dict(zip(("start", "max"), (parse_val(t, params) for t in rest)), uic=len(rest) < len(toks) - 3)
                 analyses.append(("tran", (parse_val(toks[1], params), parse_val(toks[2], params))))
             elif cmd == ".noise" and len(toks) >= 7:
                 # .noise v(out) vin dec 30 10 100k
@@ -493,11 +573,17 @@ def parse_deck(text: str) -> Deck:
         else:
             top_elem_lines.append(line)
 
-    expanded = _expand_subckts(top_elem_lines, subckts)
-    elements = [_parse_elem_line(l, params) for l in expanded]
+    expanded = _expand_subckts(top_elem_lines, subckts, models=models, everywhere=frozenset(everywhere))
+    elements = [_parse_elem_line(l, params, models) for l in expanded]
+    for name in dict.fromkeys(el.model for el in elements if el.model):
+        if name in models:
+            cards.check(name, *models[name])
+        elif not name.endswith("_default"):
+            raise ValueError(f"Unknown .model {name!r}")
     if not analyses:
         analyses.append(("op", ()))
-    return Deck(title=title, elements=elements, models=models, analyses=analyses, params=params, ic=ic, options=options, optimize=optimize)
+    return Deck(title=title, elements=elements, models=models, analyses=analyses, params=params, ic=ic, options=options, optimize=optimize,
+                nodeset=nodeset, tran=tran, **{k: v + cards.ZERO_C for k, v in temps.items()})
 
 
 # ---- 3. Modified Nodal Analysis (MNA) Solver + Adjoint Sensitivity & Noise --------------------------------------
@@ -538,39 +624,41 @@ def newton_poly(ts: list[float], d: list[np.ndarray], t: float) -> np.ndarray:
     return v
 
 
-EKV_LEVEL = 44.0             # .model LEVEL that selects the EKV-style MOSFET; anything else is Level 1
-EPS_OX = 3.9 * 8.854214871e-12  # SPICE's value, 3e-6 above the physical one
-
-
-class MosParams(NamedTuple):
-    pol: float
-    ekv: bool
-    channel: tuple[float, ...]  # model arguments of mos_ids or ekv_ids
-    charge: tuple[float, ...]   # model arguments of ekv_q*, empty without an oxide capacitance
-    cgs: float
-    cgd: float
-    cbd: tuple[float, float, float]
-
-
-class BjtParams(NamedTuple):
-    pol: float
-    currents: tuple[float, ...]     # model arguments of bjt_ic and bjt_ib
-    base_charge: tuple[float, ...]  # model arguments of bjt_qbe, empty without TF or CJE
-    collector_charge: tuple[float, ...]  # arguments of diode_q after the voltage, empty without TR or CJC
-
-
 def with_terminal_resistors(deck: Deck) -> Deck:
-    """RC, RB and RE of each BJT as resistors to internal nodes, which are named name#terminal."""
+    """The series resistances of each device as resistors to internal nodes, which are named name#terminal."""
     out: list[Element] = []
     for el in deck.elements:
-        mp = deck.models.get(el.model, ("", {}))[1] if el.kind == "Q" else {}
+        mp = deck.models.get(el.model, ("", {}))[1]
         nodes = list(el.nodes)
-        for i, (param, terminal) in enumerate((("rc", "collector"), ("rb", "base"), ("re", "emitter"))):
-            if mp.get(param, 0.0) > 0.0:
+        for param, i, terminal in cards.SERIES.get(el.kind, ()):
+            r = cards.series(el.kind, param, mp, el.extra)
+            if r > 0.0:
                 nodes[i] = f"{el.name}#{terminal}"
-                out.append(Element("R", f"{el.name}#{param}", [el.nodes[i], nodes[i]], val=mp[param]))
+                out.append(Element("R", f"{el.name}#{param}", [el.nodes[i], nodes[i]], val=r))
+        if el.kind == "Q" and mp.get("xcjc", 1.0) < 1.0:
+            nodes = [*nodes[:3], *(nodes[3:] or ["0"]), el.nodes[1]]    # the outer part of CJC starts at the base terminal
         out.append(replace(el, nodes=nodes) if nodes != el.nodes else el)
     return replace(deck, elements=out)
+
+
+def afloat(elements: list[Element]) -> set[str]:
+    """Nodes with no DC path to ground. Nothing would fix their potential, so they get GMIN to ground."""
+    parent: dict[str, str] = {}
+
+    def root(n: str) -> str:
+        while parent.setdefault(n, n) != n:
+            n = parent[n]
+        return n
+
+    for el in elements:
+        n = el.nodes
+        joined = {"M": [n[0], *n[2:]], "C": [], "I": [], "G": [], "F": [], "K": [], "E": n[:2], "S": n[:2], "Q": n[:3],
+                  "B": n[:2] if el.ref == "v" else []}.get(el.kind, n) if n else []
+        for m in n:
+            root(m)
+        for m in joined[1:]:
+            parent[root(m)] = root(joined[0])
+    return {n for n in parent if root(n) != root("0")}
 
 
 class MNACircuit:
@@ -578,6 +666,11 @@ class MNACircuit:
         self.deck = deck = with_terminal_resistors(deck)
         self.gmin = gmin
         self.fns = device_fns()
+        self.vt = cards.vt(deck.temp)
+        self.cards: dict[tuple[str, str], Any] = {}     # what cards.py made of each element
+        self.closed = {el.name: el.extra["on"] > 0.0 for el in deck.elements if el.kind == "S"}
+        self.linear = not any(el.kind in "DQJMB" for el in deck.elements)
+        self.shunt = 0.0         # conductance from every node to ground, while solve_nr feels its way
         node_set: list[str] = []
         for el in deck.elements:
             for n in el.nodes:
@@ -587,11 +680,32 @@ class MNACircuit:
         self.node_idx = {n: i for i, n in enumerate(self.nodes + [n for n in node_set if "#" in n])}
         self.n_nodes = len(self.node_idx)
 
-        self.branch_elems = [el for el in deck.elements if el.kind in ("V", "L", "E", "H")]
+        self.leaky = [self.node_idx[n] for n in afloat(deck.elements)]
+        self.branch_elems = [el for el in deck.elements if el.kind in ("V", "L", "E", "H") or el.kind == "B" and el.ref == "v"]
         self.branch_idx = {el.name: self.n_nodes + k for k, el in enumerate(self.branch_elems)}
         self.elem_by_name = {el.name: el for el in deck.elements}
         self.couplings = [el for el in deck.elements if el.kind == "K"]
         self.dim = self.n_nodes + len(self.branch_elems)
+        for el in deck.elements:
+            for kind, name, other in expr.probes(el.expr):
+                for n in (name, other):
+                    if n and _norm_node(n) != "0" and (n not in self.branch_idx if kind == "i" else n not in self.node_idx):
+                        raise ValueError(f"Unknown {kind}({n}), which {el.name} reads: it is not in the circuit")
+            if el.kind in "FHS" and el.ref and el.ref not in self.branch_idx:
+                raise ValueError(f"Unknown source {el.ref}, whose current {el.name} senses: it is not in the circuit")
+
+    def reset(self) -> None:
+        """Element values or models have changed."""
+        self.cards.clear()
+
+    def _card(self, what: str, el: Element, make: Any) -> Any:
+        key = (what, el.name)
+        if key not in self.cards:
+            self.cards[key] = make()
+        return self.cards[key]
+
+    def _model(self, el: Element, default: str) -> tuple[str, dict[str, float]]:
+        return self.deck.models.get(el.model, (default, {}))
 
     def v_node(self, x: np.ndarray, n: str) -> float:
         return 0.0 if n == "0" else float(x[self.node_idx[n]])
@@ -613,43 +727,76 @@ class MNACircuit:
                 if n != "0" and c != "0":
                     J[self.node_idx[n], self.node_idx[c]] += sn * sc * g
 
-    def _diode_params(self, mname: str) -> tuple[float, ...]:
-        _, mp = self.deck.models.get(mname, ("d", {}))
-        Is = mp.get("is", 1e-14)
-        n = mp.get("n", 1.0)
-        tt = mp.get("tt", 0.0)
-        cj0 = mp.get("cjo", mp.get("cj0", 0.0))
-        phi0 = mp.get("vj", mp.get("pb", 1.0))
-        mj = mp.get("m", mp.get("mj", 0.5))
-        bv = mp.get("bv", 0.0)
-        ibv = mp.get("ibv", 1e-3)
-        has_bv = 1.0 if bv > 0.0 else 0.0
-        return Is, n * VT_NOM, tt, cj0, phi0, mj, (bv if bv > 0.0 else 100.0), ibv, has_bv
+    def _diode(self, el: Element) -> cards.Diode:
+        return self._card("D", el, lambda: cards.diode(self._model(el, "d")[1], el.extra, self.deck.temp, self.deck.tnom))
+
+    def _diode_at(self, el: Element, x: np.ndarray) -> list[float]:
+        """Current, conductance, charge and capacitance."""
+        p = self._diode(el)
+        return self.fns["diode_all"](self.v_node(x, el.nodes[0]) - self.v_node(x, el.nodes[1]), *p.junction, self.gmin, *p.rest)
 
     def _mos_size(self, el: Element) -> tuple[float, float, float]:
         """Width, length, and oxide capacitance per area (0 when the model gives none)."""
-        _, mp = self.deck.models.get(el.model, ("nmos", {}))
-        w = el.extra.get("w", mp.get("w", 10e-6))
-        l = max(1e-12, el.extra.get("l", mp.get("l", 1e-6)))
-        return w, l, mp.get("cox", EPS_OX / mp["tox"] if mp.get("tox", 0.0) > 0.0 else 0.0)
+        return cards.mos_size(self._model(el, "nmos")[1], el.extra)
 
-    def _mos_params(self, el: Element) -> MosParams:
-        mtype, mp = self.deck.models.get(el.model, ("nmos", {}))
-        pol = -1.0 if mtype == "pmos" else 1.0
-        vt_raw = mp.get("vto", mp.get("vt0", 0.7 * pol))
-        vt = abs(vt_raw) if (pol < 0 and vt_raw < 0) else pol * vt_raw
-        w, l, cox = self._mos_size(el)
-        kp = mp.get("kp", 1.2e-4) * (w / l)
-        lam = mp.get("lambda", 0.0)
-        cgs = mp.get("cgs", 0.0) + mp.get("cgso", 0.0) * w
-        cgd = mp.get("cgd", 0.0) + mp.get("cgdo", 0.0) * w
-        cbd = (mp.get("cbd", 0.0), mp.get("pb", 0.8), mp.get("mj", 0.5))
-        if mp.get("level", 1.0) != EKV_LEVEL:
-            return MosParams(pol, False, (vt, kp, lam, mp.get("gamma", 0.0), mp.get("phi", 0.6)), (), cgs, cgd, cbd)
-        phi, gam, eta = mp.get("phi", 0.7), mp.get("gamma", 0.5), mp.get("eta", 0.0)
-        cox *= w * l
-        ivc = 1.0 / (mp["ucrit"] * l) if mp.get("ucrit", 0.0) > 0.0 else 0.0
-        return MosParams(pol, True, (vt, phi, gam, kp, lam, eta, ivc, VT_NOM), (vt, phi, gam, eta, cox, VT_NOM) if cox > 0.0 else (), cgs, cgd, cbd)
+    def _mos_params(self, el: Element) -> cards.Mos:
+        return self._card("M", el, lambda: cards.mos(*self._model(el, "nmos"), el.extra, self.deck.temp, self.deck.tnom))
+
+    def _jfet(self, el: Element) -> cards.Jfet:
+        return self._card("J", el, lambda: cards.jfet(*self._model(el, "njf"), el.extra, self.deck.temp, self.deck.tnom))
+
+    def _bjt(self, el: Element) -> cards.Bjt:
+        return self._card("Q", el, lambda: cards.bjt(*self._model(el, "npn"), el.extra, self.deck.temp, self.deck.tnom))
+
+    def _value(self, el: Element) -> float:
+        """A resistor's, capacitor's or inductor's value at the circuit's temperature."""
+        return el.val * cards.passive(el.extra, self.deck.temp, self.deck.tnom) * (el.extra.get("m", 1.0) if el.kind == "C" else 1.0 / el.extra.get("m", 1.0)) if el.extra else el.val
+
+    def _temp(self, el: Element) -> float:
+        return cards.temperature(el.extra, self.deck.temp)
+
+    def _bulk_junctions(self, el: Element, pol: float, x: np.ndarray) -> list[tuple[str, str, float, tuple[float, ...]]]:
+        """(tag, node, forward voltage, parameters) of the bulk-drain and bulk-source junctions."""
+        nd, _, ns, nb = el.nodes
+        return [(tag, n, pol * (self.v_node(x, nb) - self.v_node(x, n)), p) for tag, n, p in zip(("bd", "bs"), (nd, ns), self._mos_params(el).bulk)]
+
+    def _bulk_charge(self, v: float, p: tuple[float, ...]) -> tuple[float, float]:
+        """Charge and capacitance of a bulk junction: bottom and sidewall."""
+        _, _, bottom, pb, mj, side, mjsw = p
+        q = c = 0.0
+        for cj, m in ((bottom, mj), (side, mjsw)):
+            if cj > 0.0:
+                q += self.fns["diode_q"](v, 0.0, 1.0, 0.0, cj, pb, m)
+                c += self.fns["diode_c"](v, 0.0, 1.0, 0.0, cj, pb, m)
+        return q, c
+
+    def _meyer(self, el: Element, x: np.ndarray) -> list[tuple[str, str, float]]:
+        """The gate capacitances that follow from TOX, as (tag, node, capacitance)."""
+        m = self._mos_params(el)
+        if m.ekv or not m.charge:
+            return []
+        nd, _, ns, nb = el.nodes
+        vg, vd, vs, vb = self._mos_bias(el, x, m.pol)
+        return list(zip(("mgs", "mgd", "mgb"), (ns, nd, nb), self.fns["mos_meyer"](vg - vs, vd - vs, vb - vs, *m.charge)))
+
+    def _switch(self, el: Element, x: np.ndarray) -> tuple[bool, float, float]:
+        """Whether a switch wants to be closed, and its distance past the level that decides."""
+        mp = self._model(el, "sw")[1]
+        level, width = (mp.get("it", 0.0), mp.get("ih", 0.0)) if el.ref else (mp.get("vt", 0.0), mp.get("vh", 0.0))
+        now = float(x[self.branch_idx[el.ref]]) if el.ref else self.v_node(x, el.nodes[2]) - self.v_node(x, el.nodes[3])
+        edge = level - width if self.closed[el.name] else level + width
+        return (now > edge or self.closed[el.name] and now == edge), now - edge, max(abs(now), abs(edge))
+
+    def _switch_g(self, el: Element) -> float:
+        mp = self._model(el, "sw")[1]
+        return 1.0 / (mp.get("ron", 1.0) if self.closed[el.name] else mp.get("roff", 1.0 / self.gmin))
+
+    def _expr(self, el: Element, x: np.ndarray, t: float | None) -> tuple[float, dict[int, float]]:
+        """A B source's value and its derivatives by the unknowns."""
+        place = lambda kind, n: self.branch_idx[n] if kind == "i" else self.node_idx.get(_norm_node(n), -1)
+        read = lambda kind, n: float(x[place(kind, n)]) if place(kind, n) >= 0 else 0.0
+        val, slopes = expr.evaluate(el.expr, read, t or 0.0)
+        return val, {place(*k): g for k, g in slopes.items() if place(*k) >= 0}
 
     def _mos_bias(self, el: Element, x: np.ndarray, pol: float) -> tuple[float, float, float, float]:
         """pol * (Vg, Vd, Vs, Vb)."""
@@ -680,13 +827,13 @@ class MNACircuit:
         nlev = mp.get("nlev", 2.0)
         if m.ekv:
             vt, phi, gam, beta, _, eta, _, ut = m.channel
-            thermal = 4.0 * BOLTZMANN_K * TEMP_K * self.fns["ekv_gn"](*self._mos_bias(el, x, m.pol), vt, phi, gam, beta, eta, ut)
+            thermal = 4.0 * BOLTZMANN_K * self._temp(el) * self.fns["ekv_gn"](*self._mos_bias(el, x, m.pol), vt, phi, gam, beta, eta, ut)
         elif nlev == 3.0:
             vg, vd, vs, vb = self._mos_bias(el, x, m.pol)
             vt, kp, _, gam, phi = m.channel
-            thermal = (8.0 / 3.0) * BOLTZMANN_K * TEMP_K * self.fns["mos_gn"](vg - vs, vd - vs, vb - vs, vt, kp, gam, phi)
+            thermal = (8.0 / 3.0) * BOLTZMANN_K * self._temp(el) * self.fns["mos_gn"](vg - vs, vd - vs, vb - vs, vt, kp, gam, phi)
         else:
-            thermal = (8.0 / 3.0) * BOLTZMANN_K * TEMP_K * abs(gm)
+            thermal = (8.0 / 3.0) * BOLTZMANN_K * self._temp(el) * abs(gm)
         w, l, cox = self._mos_size(el)
         cox = cox or EPS_OX / 1e-7   # SPICE assumes 100 nm of oxide if not told
         if nlev >= 2.0:
@@ -694,36 +841,36 @@ class MNACircuit:
         a, b = self._flicker(el, ids)
         return thermal, a / (cox * l * (w if nlev == 1.0 else l)), b
 
-    def _jfet_params(self, mname: str) -> tuple[float, float, float, float]:
-        mtype, mp = self.deck.models.get(mname, ("njf", {}))
-        pol = -1.0 if mtype == "pjf" else 1.0
-        vto = mp.get("vto", mp.get("vt0", -2.0))  # SPICE: negative means depletion for NJF and PJF alike
-        beta = mp.get("beta", 1e-4)
-        lam = mp.get("lambda", 0.0)
-        return pol, vto, beta, lam
-
-    def _jfet_gate(self, el: Element) -> list[tuple[str, str, float, float, float]]:
-        """The two gate junctions as (gate, other terminal, IS, zero-bias capacitance, PB)."""
+    def _jfet_gate(self, el: Element) -> list[tuple[str, str, float, float, float, float]]:
+        """The two gate junctions as (gate, other terminal, IS, kT/q, zero-bias capacitance, PB)."""
         nd, ng, ns = el.nodes
-        _, mp = self.deck.models.get(el.model, ("njf", {}))
-        Is, pb = mp.get("is", 1e-14), mp.get("pb", 1.0)
-        return [(ng, ns, Is, mp.get("cgs", 0.0), pb), (ng, nd, Is, mp.get("cgd", 0.0), pb)]
+        Is, ut, cgs, cgd, pb = self._jfet(el).gate
+        return [(ng, ns, Is, ut, cgs, pb), (ng, nd, Is, ut, cgd, pb)]
 
-    def _bjt_params(self, mname: str) -> BjtParams:
-        mtype, mp = self.deck.models.get(mname, ("npn", {}))
-        inverse = lambda *names: next((1.0 / mp[n] for n in names if mp.get(n, 0.0) > 0.0), 0.0)
-        Is, nf, nr = mp.get("is", 1e-15), mp.get("nf", 1.0) * VT_NOM, mp.get("nr", 1.0) * VT_NOM
-        iva, ivb, ikf, ikr = inverse("vaf", "va"), inverse("var", "vb"), inverse("ikf", "ik"), inverse("ikr")
-        currents = (Is, nf, nr, mp.get("bf", 100.0), mp.get("br", 1.0), iva, ivb, ikf, ikr,
-                    mp.get("ise", 0.0), mp.get("ne", 1.5) * VT_NOM, mp.get("isc", 0.0), mp.get("nc", 2.0) * VT_NOM)
-        tf, cje, tr, cjc = (mp.get(k, 0.0) for k in ("tf", "cje", "tr", "cjc"))
-        be = (Is, nf, nr, iva, ivb, ikf, ikr, tf, cje, mp.get("vje", 0.75), mp.get("mje", 0.33)) if tf > 0.0 or cje > 0.0 else ()
-        bc = (Is, nr, tr, cjc, mp.get("vjc", 0.75), mp.get("mjc", 0.33)) if tr > 0.0 or cjc > 0.0 else ()
-        return BjtParams(-1.0 if mtype == "pnp" else 1.0, currents, be, bc)
+    def _bjt_charges(self, el: Element, x: np.ndarray) -> list[tuple[str, str, str, float, list[tuple[str, str, float]]]]:
+        """Every charge of a BJT as (tag, from, to, charge, [(c1, c2, dq/dv(c1, c2))])."""
+        p, fns, (nc, nb, ne, *more) = self._bjt(el), self.fns, el.nodes
+        v, out = self._bjt_bias(el, x, p.pol), []
+        if p.base_charge:
+            q, c_be, c_bc = fns["bjt_base_charge"](*v, *p.base_charge)
+            out.append(("be", nb, ne, p.pol * q, [(nb, ne, c_be), (nb, nc, c_bc)]))
+        for tag, n1, n2, a in (("bc", nb, nc, p.collector_charge), ("bx", more[1] if len(more) > 1 else nb, nc, p.outer), ("cs", *self._substrate(el), p.substrate)):
+            pol = -p.pol if tag == "cs" and p.lateral else p.pol
+            if a:
+                u = pol * (self.v_node(x, n1) - self.v_node(x, n2))
+                if tag == "cs" and a[5] == 0.0:         # MJS = 0: a plain capacitor
+                    out.append((tag, n1, n2, a[3] * pol * u, [(n1, n2, a[3])]))
+                else:
+                    out.append((tag, n1, n2, pol * fns["diode_q"](u, *a), [(n1, n2, fns["diode_c"](u, *a))]))
+        return out
+
+    def _substrate(self, el: Element) -> tuple[str, str]:
+        """The nodes of a BJT's substrate junction: the substrate, and the collector or (in a lateral device) the base."""
+        return el.nodes[3] if len(el.nodes) > 3 else "0", el.nodes[1 if self._bjt(el).lateral else 0]
 
     def _bjt_bias(self, el: Element, x: np.ndarray, pol: float) -> tuple[float, float]:
         """pol * (Vbe, Vbc)."""
-        vc, vb, ve = (self.v_node(x, n) for n in el.nodes)
+        vc, vb, ve = (self.v_node(x, n) for n in el.nodes[:3])
         return pol * (vb - ve), pol * (vb - vc)
 
     def eval_residual_and_jacobian(
@@ -732,17 +879,17 @@ class MNACircuit:
         t: float | None = None,
         dc_overrides: dict[str, float] | None = None,
         tran_ctx: dict[str, Any] | None = None,
-        apply_ic: bool = False,
+        held: dict[str, float] | None = None,
     ) -> tuple[np.ndarray, np.ndarray, dict[str, float]]:
         f = np.zeros(self.dim, dtype=np.float64)
         J = np.zeros((self.dim, self.dim), dtype=np.float64)
-        for idx in range(self.n_nodes):
-            f[idx] += self.gmin * x[idx]
-            J[idx, idx] += self.gmin
+        for idx, g in [*((i, self.gmin) for i in self.leaky), *((i, self.shunt) for i in range(self.n_nodes) if self.shunt)]:
+            f[idx] += g * x[idx]
+            J[idx, idx] += g
 
-        if apply_ic and self.deck.ic:
+        if held:
             g_ic = 1e6
-            for n_ic, v_ic in self.deck.ic.items():
+            for n_ic, v_ic in held.items():
                 if n_ic in self.node_idx:
                     ii = self.node_idx[n_ic]
                     f[ii] += g_ic * (x[ii] - v_ic)
@@ -777,6 +924,7 @@ class MNACircuit:
             """Nonlinear charge q_now from n1 to n2; caps lists (c1, c2, dq/dv(c1, c2))."""
             state_now[f"q:{key}"] = q_now
             state_now[f"i:{key}"] = 0.0
+            state_now[f"s:{key}"], state_now[f"u:{key}"] = sum(abs(c) for *_, c in caps), abs(self.v_node(x, n1) - self.v_node(x, n2))
             if tran_ctx is not None:
                 ag0 = tran_ctx["ag0"]
                 i_now = ag0 * q_now + tran_ctx["hist"][f"q:{key}"]
@@ -789,11 +937,11 @@ class MNACircuit:
         ind_flux: dict[str, float] = {}
         for el in self.deck.elements:
             if el.kind == "L":
-                ind_flux[el.name] = el.val * float(x[self.branch_idx[el.name]])
+                ind_flux[el.name] = self._value(el) * float(x[self.branch_idx[el.name]])
         for k_el in self.couplings:
             l1 = self.elem_by_name[k_el.ref]
             l2 = self.elem_by_name[k_el.ref2]
-            m_val = k_el.val * math.sqrt(max(0.0, l1.val * l2.val))
+            m_val = k_el.val * math.sqrt(max(0.0, self._value(l1) * self._value(l2)))
             i_b1 = float(x[self.branch_idx[l1.name]])
             i_b2 = float(x[self.branch_idx[l2.name]])
             ind_flux[l1.name] += m_val * i_b2
@@ -802,7 +950,7 @@ class MNACircuit:
         for el in self.deck.elements:
             k = el.kind
             if k == "R":
-                g = 1.0 / max(1e-15, el.val)
+                g = 1.0 / max(1e-15, self._value(el))
                 add_i(el.nodes[0], el.nodes[1], g * (self.v_node(x, el.nodes[0]) - self.v_node(x, el.nodes[1])))
                 self._stamp_g(J, el.nodes[0], el.nodes[1], g)
 
@@ -867,7 +1015,7 @@ class MNACircuit:
                 f[bi] += (self.v_node(x, el.nodes[0]) - self.v_node(x, el.nodes[1])) - el.val * float(x[bs])
 
             elif k == "C":
-                stamp_lin_cap(el.name, el.nodes[0], el.nodes[1], el.val)
+                stamp_lin_cap(el.name, el.nodes[0], el.nodes[1], self._value(el))
 
             elif k == "L":
                 bi = self.branch_idx[el.name]
@@ -884,45 +1032,72 @@ class MNACircuit:
                 if tran_ctx is not None:
                     ag0 = tran_ctx["ag0"]
                     f[bi] += dv - (ag0 * flux_now + tran_ctx["hist"][f"phi:{el.name}"])
-                    J[bi, bi] -= ag0 * el.val
+                    J[bi, bi] -= ag0 * self._value(el)
                 else:
                     f[bi] += dv
 
+            elif k == "S":
+                g = self._switch_g(el)
+                add_i(el.nodes[0], el.nodes[1], g * (self.v_node(x, el.nodes[0]) - self.v_node(x, el.nodes[1])))
+                self._stamp_g(J, el.nodes[0], el.nodes[1], g)
+
+            elif k == "B":
+                val, slopes = self._expr(el, x, t)
+                if el.ref == "i":
+                    add_i(el.nodes[0], el.nodes[1], val)
+                    rows = [(self.node_idx.get(el.nodes[0], -1), 1.0), (self.node_idx.get(el.nodes[1], -1), -1.0)]
+                else:
+                    bi = self.branch_idx[el.name]
+                    add_i(el.nodes[0], el.nodes[1], float(x[bi]))
+                    f[bi] += self.v_node(x, el.nodes[0]) - self.v_node(x, el.nodes[1]) - val
+                    for n, sgn in ((el.nodes[0], 1.0), (el.nodes[1], -1.0)):
+                        if n != "0":
+                            J[self.node_idx[n], bi] += sgn
+                            J[bi, self.node_idx[n]] += sgn
+                    rows = [(bi, -1.0)]
+                for row, sgn in rows:
+                    for col, g in slopes.items():
+                        if row >= 0:
+                            J[row, col] += sgn * g
+
             elif k == "D":
-                Is, nVt, tt, cj0, phi0, mj, bv, ibv, has_bv = self._diode_params(el.model)
-                vd = self.v_node(x, el.nodes[0]) - self.v_node(x, el.nodes[1])
-                id_val = fns["diode_i_z"](vd, Is, nVt, bv, ibv, has_bv, self.gmin)
-                gd_val = fns["diode_g_z"](vd, Is, nVt, bv, ibv, has_bv, self.gmin)
+                id_val, gd_val, q_val, c_val = self._diode_at(el, x)
                 add_i(el.nodes[0], el.nodes[1], id_val)
                 self._stamp_g(J, el.nodes[0], el.nodes[1], gd_val)
-                if tt > 0.0 or cj0 > 0.0:
-                    stamp_charge(el.name, el.nodes[0], el.nodes[1], fns["diode_q_z"](vd, Is, nVt, tt, cj0, phi0, mj, bv, ibv, has_bv),
-                                 [(el.nodes[0], el.nodes[1], fns["diode_c_z"](vd, Is, nVt, tt, cj0, phi0, mj, bv, ibv, has_bv))])
+                if self._diode(el).charged:
+                    stamp_charge(el.name, el.nodes[0], el.nodes[1], q_val, [(el.nodes[0], el.nodes[1], c_val)])
 
             elif k == "M":
                 nd, ng, ns, nb = el.nodes
-                pol, _, _, charge, cgs, cgd, cbd = self._mos_params(el)
+                pol, ekv, _, charge, cgs, cgd, cgb, _ = self._mos_params(el)
                 ids, g = self._mos_channel(el, x)
                 add_i(nd, ns, ids)
-                for n in (nd, ns):  # as in SPICE, gmin sits across the two bulk junctions
-                    add_i(nb, n, self.gmin * (self.v_node(x, nb) - self.v_node(x, n)))
-                    self._stamp_g(J, nb, n, self.gmin)
+                for tag, n, v, p in self._bulk_junctions(el, pol, x):   # as in SPICE, with gmin across each
+                    add_i(nb, n, pol * fns["diode_i_z"](v, *p[:2], *NO_BREAKDOWN, self.gmin))
+                    self._stamp_g(J, nb, n, fns["diode_g_z"](v, *p[:2], *NO_BREAKDOWN, self.gmin))
+                    if p[2] > 0.0 or p[5] > 0.0:
+                        q, c = self._bulk_charge(v, p)
+                        stamp_charge(f"{el.name}:{tag}", nb, n, pol * q, [(nb, n, c)])
                 for n, gn in zip((ng, nd, ns, nb), g):
                     self._stamp_gm(J, nd, ns, n, "0", gn)
-                if charge:
+                if ekv and charge:
                     qc, at = fns["ekv_charge"](*self._mos_bias(el, x, pol), *charge), (ng, nd, ns, nb)
                     for i, n in enumerate(at):
                         stamp_charge(f"{el.name}:q{'gdsb'[i]}", n, "0", pol * qc[i], [(c, "0", qc[4 + 4 * i + j]) for j, c in enumerate(at)])
+                for tag, n, c in self._meyer(el, x):
+                    # Not a charge of the voltages: as in SPICE, each step adds the mean capacitance times the change in voltage.
+                    key, v = f"{el.name}:{tag}", self.v_node(x, ng) - self.v_node(x, n)
+                    before = tran_ctx["state"] if tran_ctx else {f"m:{key}": v, f"c:{key}": c, f"q:{key}": c * v}
+                    mean = 0.5 * (c + before[f"c:{key}"])
+                    stamp_charge(key, ng, n, before[f"q:{key}"] + mean * (v - before[f"m:{key}"]), [(ng, n, mean)])
+                    state_now[f"m:{key}"], state_now[f"c:{key}"] = v, c
                 stamp_lin_cap(f"{el.name}:gs", ng, ns, cgs)
                 stamp_lin_cap(f"{el.name}:gd", ng, nd, cgd)
-                if cbd[0] > 0.0:
-                    vbd = pol * (self.v_node(x, nb) - self.v_node(x, nd))
-                    stamp_charge(f"{el.name}:bd", nb, nd, pol * fns["diode_q"](vbd, 0.0, 1.0, 0.0, *cbd),
-                                 [(nb, nd, fns["diode_c"](vbd, 0.0, 1.0, 0.0, *cbd))])
+                stamp_lin_cap(f"{el.name}:gb", ng, nb, cgb)
 
             elif k == "J":
                 nd, ng, ns = el.nodes
-                pol, vto, beta, lam = self._jfet_params(el.model)
+                pol, (vto, beta, lam), _ = self._jfet(el)
                 vgs = pol * (self.v_node(x, ng) - self.v_node(x, ns))
                 vds = pol * (self.v_node(x, nd) - self.v_node(x, ns))
                 ids = pol * fns["jfet_ids"](vgs, vds, vto, beta, lam, 0.0)
@@ -939,28 +1114,27 @@ class MNACircuit:
                     if id_i >= 0: J[is_i, id_i] -= gds
                     if ig_i >= 0: J[is_i, ig_i] -= gm
 
-                for tag, (n1, n2, Is, cj0, pb) in zip(("gs", "gd"), self._jfet_gate(el)):
+                for tag, (n1, n2, Is, ut, cj0, pb) in zip(("gs", "gd"), self._jfet_gate(el)):
                     vj = pol * (self.v_node(x, n1) - self.v_node(x, n2))
-                    add_i(n1, n2, pol * fns["diode_i_z"](vj, Is, VT_NOM, *NO_BREAKDOWN, self.gmin))
-                    self._stamp_g(J, n1, n2, fns["diode_g_z"](vj, Is, VT_NOM, *NO_BREAKDOWN, self.gmin))
+                    add_i(n1, n2, pol * fns["diode_i_z"](vj, Is, ut, *NO_BREAKDOWN, self.gmin))
+                    self._stamp_g(J, n1, n2, fns["diode_g_z"](vj, Is, ut, *NO_BREAKDOWN, self.gmin))
                     if cj0 > 0.0:
-                        stamp_charge(f"{el.name}:{tag}", n1, n2, pol * fns["diode_q"](vj, Is, VT_NOM, 0.0, cj0, pb, 0.5),
-                                     [(n1, n2, fns["diode_c"](vj, Is, VT_NOM, 0.0, cj0, pb, 0.5))])
+                        stamp_charge(f"{el.name}:{tag}", n1, n2, pol * fns["diode_q"](vj, Is, ut, 0.0, cj0, pb, 0.5),
+                                     [(n1, n2, fns["diode_c"](vj, Is, ut, 0.0, cj0, pb, 0.5))])
 
             elif k == "Q":
-                nc, nb, ne = el.nodes
-                pol, currents, be, bc = self._bjt_params(el.model)
-                v = vbe, vbc = self._bjt_bias(el, x, pol)
-                ic, ib, ic_be, ic_bc, ib_be, ib_bc = fns["bjt_currents"](*v, *currents, self.gmin)
+                nc, nb, ne = el.nodes[:3]
+                pol, currents, *_ = self._bjt(el)
+                ic, ib, ic_be, ic_bc, ib_be, ib_bc = fns["bjt_currents"](*self._bjt_bias(el, x, pol), *currents, self.gmin)
                 for n, cur, g_be, g_bc in ((nc, ic, ic_be, ic_bc), (nb, ib, ib_be, ib_bc)):
                     add_i(n, ne, pol * cur)
                     self._stamp_gm(J, n, ne, nb, ne, g_be)
                     self._stamp_gm(J, n, ne, nb, nc, g_bc)
-                if be:
-                    q, c_be, c_bc = fns["bjt_base_charge"](*v, *be)
-                    stamp_charge(f"{el.name}:be", nb, ne, pol * q, [(nb, ne, c_be), (nb, nc, c_bc)])
-                if bc:
-                    stamp_charge(f"{el.name}:bc", nb, nc, pol * fns["diode_q"](vbc, *bc), [(nb, nc, fns["diode_c"](vbc, *bc))])
+                sub, body = self._substrate(el)
+                add_i(sub, body, self.gmin * (self.v_node(x, sub) - self.v_node(x, body)))
+                self._stamp_g(J, sub, body, self.gmin)
+                for tag, n1, n2, q, caps in self._bjt_charges(el, x):
+                    stamp_charge(f"{el.name}:{tag}", n1, n2, q, caps)
 
         # Stamp mutual inductance off-diagonal Jacobian terms in transient
         if tran_ctx is not None:
@@ -968,7 +1142,7 @@ class MNACircuit:
             for k_el in self.couplings:
                 l1 = self.elem_by_name[k_el.ref]
                 l2 = self.elem_by_name[k_el.ref2]
-                m_val = k_el.val * math.sqrt(max(0.0, l1.val * l2.val))
+                m_val = k_el.val * math.sqrt(max(0.0, self._value(l1) * self._value(l2)))
                 b1, b2 = self.branch_idx[l1.name], self.branch_idx[l2.name]
                 J[b1, b2] -= ag0 * m_val
                 J[b2, b1] -= ag0 * m_val
@@ -980,7 +1154,7 @@ class MNACircuit:
         scale = 1.0
         for el in self.deck.elements:
             if el.kind == "D":
-                Is, nVt, _, _, _, _, bv, ibv, has_bv = self._diode_params(el.model)
+                Is, nVt, bv, ibv, has_bv = self._diode(el).junction
                 vcrit = nVt * math.log(nVt / (math.sqrt(2.0) * max(1e-30, Is)))
                 vold = self.v_node(x_old, el.nodes[0]) - self.v_node(x_old, el.nodes[1])
                 vnew = self.v_node(x_try, el.nodes[0]) - self.v_node(x_try, el.nodes[1])
@@ -992,11 +1166,12 @@ class MNACircuit:
                 if abs(vnew - vold) > 1e-12:
                     scale = min(scale, abs(vlim - vold) / abs(vnew - vold))
             elif el.kind in ("Q", "J"):
-                nc, nb, ne = el.nodes           # or drain, gate, source: junctions sit in the same places
+                nc, nb, ne = el.nodes[:3]       # or drain, gate, source: junctions sit in the same places
                 if el.kind == "Q":
-                    pol, (Is, vt_be, vt_bc, *_), *_ = self._bjt_params(el.model)
+                    pol, (Is, vt_be, vt_bc, *_), *_ = self._bjt(el)
                 else:
-                    pol, Is, vt_be, vt_bc = self._jfet_params(el.model)[0], self._jfet_gate(el)[0][2], VT_NOM, VT_NOM
+                    pol, _, (Is, vt_be, *_) = self._jfet(el)
+                    vt_bc = vt_be
                 for n_a, n_c, nvt in ((nb, ne, vt_be), (nb, nc, vt_bc)):
                     vcrit = nvt * math.log(nvt / (math.sqrt(2.0) * max(1e-30, Is)))
                     vold = pol * (self.v_node(x_old, n_a) - self.v_node(x_old, n_c))
@@ -1004,7 +1179,16 @@ class MNACircuit:
                     vlim = _pnjlim(vnew, vold, nvt, vcrit)
                     if abs(vnew - vold) > 1e-12:
                         scale = min(scale, abs(vlim - vold) / abs(vnew - vold))
-        return x_old + max(1e-4, scale) * dx
+            elif el.kind == "M":
+                pol, (jd, js) = self._mos_params(el).pol, self._mos_params(el).bulk
+                nd, _, ns, nb = el.nodes
+                for n, (Is, ut, *_) in ((nd, jd), (ns, js)):
+                    if n != nb and Is > 0.0:
+                        vold, vnew = (pol * (self.v_node(x, nb) - self.v_node(x, n)) for x in (x_old, x_try))
+                        vlim = _pnjlim(vnew, vold, ut, ut * math.log(ut / (math.sqrt(2.0) * max(1e-30, Is))))
+                        if abs(vnew - vold) > 1e-12:
+                            scale = min(scale, abs(vlim - vold) / abs(vnew - vold))
+        return x_old + max(1e-9, scale) * dx
 
     def solve_nr(
         self,
@@ -1015,40 +1199,76 @@ class MNACircuit:
         apply_ic: bool = False,
         max_iter: int = 130,
     ) -> tuple[np.ndarray, dict[str, float], float, int]:
-        args = dict(tran_ctx=tran_ctx, apply_ic=apply_ic)
+        """The circuit's solution. In .tran the switches stay as they are; otherwise they settle here."""
+        held = self.deck.ic if apply_ic else None
+        if x_init is None:
+            self.closed = {el.name: el.extra["on"] > 0.0 for el in self.deck.elements if el.kind == "S"}
+            if self.deck.nodeset and not held:       # start from the solution with those nodes held, then let go
+                x_init = self._solve(None, t, dc_overrides, None, self.deck.nodeset, max_iter)[0]
+        for _ in range(2 * len(self.closed) + 1):
+            out = self._solve(x_init, t, dc_overrides, tran_ctx, held, max_iter)
+            wants = {el.name: self._switch(el, out[0])[0] for el in self.deck.elements if el.kind == "S"}
+            if tran_ctx is not None or wants == self.closed:
+                return out
+            self.closed, x_init = wants, out[0]
+        raise Drift("the switches find no state to rest in")
+
+    def _solve(self, x_init: np.ndarray | None, t: float | None, dc_overrides: dict[str, float] | None, tran_ctx: dict[str, Any] | None,
+               held: dict[str, float] | None, max_iter: int) -> tuple[np.ndarray, dict[str, float], float, int]:
+        args = dict(tran_ctx=tran_ctx, held=held)
+        why = ""
 
         def newton(x: np.ndarray, iters: int, **src: Any) -> tuple[np.ndarray, dict[str, float], float, int, bool]:
-            state, kcl_err = {}, 0.0
+            nonlocal why
+            state, kcl_err, step = {}, 0.0, np.inf
             for it in range(1, iters + 1):
-                f, J, state = self.eval_residual_and_jacobian(x, **src, **args)
-                kcl_err = float(np.max(np.abs(f))) if self.dim else 0.0
-                if kcl_err < 1e-15:
-                    return x, state, kcl_err, it, True
-                dx = np.linalg.solve(J, -f)
+                try:
+                    f, J, state = self.eval_residual_and_jacobian(x, **src, **args)
+                    kcl_err = float(np.max(np.abs(f))) if self.dim else 0.0
+                    if kcl_err < 1e-15 and self.linear:      # else a node that only GMIN holds could still be off
+                        return x, state, kcl_err, it, True
+                    dx = np.linalg.solve(J, -f)
+                except (np.linalg.LinAlgError, ArithmeticError) as e:
+                    why = str(e)
+                    return x, state, np.inf, it, False
                 step = float(np.max(np.abs(dx)))
                 # A small residual alone is not enough: 1e-11 A into 100 kohm is still 1 uV.
                 if (kcl_err < 1e-11 and step < 1e-10) or (kcl_err < 1e-9 and step < 1e-12):
                     return x, state, kcl_err, it, True
                 x = self._limit_step(x, dx)
-            return x, state, kcl_err, iters, False
+            # Rounding can hold a circuit with large currents above those limits: then the steps have to be of its size.
+            return x, state, kcl_err, iters, kcl_err < DRIFT and step < 1e-9 * max(1.0, float(np.max(np.abs(x))))
 
-        x0 = np.zeros(self.dim, dtype=np.float64) if x_init is None else x_init.copy()
-        x, state, kcl_err, it, ok = newton(x0, max_iter, t=t, dc_overrides=dc_overrides)
-        if ok:
-            return x, state, kcl_err, it
-
-        if x_init is None and tran_ctx is None:
+        found = newton(np.zeros(self.dim) if x_init is None else x_init.copy(), max_iter, t=t, dc_overrides=dc_overrides)
+        if not found[-1] and tran_ctx is None:
             x = np.zeros(self.dim, dtype=np.float64)
-            for alpha in np.linspace(0.1, 1.0, 10):
-                scaled = {el.name: alpha * (dc_overrides.get(el.name, el.dc) if dc_overrides else el.dc)
+            for alpha in np.linspace(0.1, 1.0, 10):      # raise the sources from zero
+                scaled = {el.name: alpha * (dc_overrides or {}).get(el.name, el.wave.eval_at(t) if t is not None and el.wave else el.dc)
                           for el in self.deck.elements if el.kind in ("V", "I")}
-                x, *_ = newton(x, 80, t=None, dc_overrides=scaled)
-
-        f, _, state = self.eval_residual_and_jacobian(x, t=t, dc_overrides=dc_overrides, **args)
-        kcl_err = float(np.max(np.abs(f))) if self.dim else 0.0
-        if not (kcl_err < DRIFT):
-            raise Drift(f"KCL failed to converge: max residual = {kcl_err:.3e} A (limit {DRIFT:.1e} A)")
-        return x, state, kcl_err, max_iter
+                found = newton(x, 80, t=t, dc_overrides=scaled)
+                x = found[0]
+            if not found[-1]:                            # lower a conductance from every node to ground
+                x, g, by = np.zeros(self.dim, dtype=np.float64), 1.0, 10.0
+                try:
+                    while True:
+                        self.shunt = g if g > 1e-13 else 0.0
+                        found = newton(x, 80, t=t, dc_overrides=dc_overrides)
+                        if found[-1]:
+                            x = found[0]
+                            if self.shunt == 0.0:
+                                break
+                            last, by = g, min(10.0, by * by)
+                        elif g == 1.0 or by < 1.01:
+                            break
+                        else:                            # too far down at once
+                            by = math.sqrt(by)
+                        g = last / by
+                finally:
+                    self.shunt = 0.0
+        x, state, kcl_err, it, ok = found
+        if not ok:
+            raise Drift(f"KCL failed to converge: {why or f'max residual = {kcl_err:.3e} A (limit {DRIFT:.1e} A)'}")
+        return x, state, kcl_err, it
 
     def pack_point(self, x: np.ndarray) -> dict[str, float]:
         out = {f"v({n})": float(x[self.node_idx[n]]) for n in self.nodes}
@@ -1062,43 +1282,34 @@ class MNACircuit:
         b_ac = np.zeros(self.dim, dtype=np.complex128)
         for el in self.deck.elements:
             if el.kind == "C":
-                self._stamp_g(C_ac, el.nodes[0], el.nodes[1], el.val)
+                self._stamp_g(C_ac, el.nodes[0], el.nodes[1], self._value(el))
             elif el.kind == "L":
-                C_ac[self.branch_idx[el.name], self.branch_idx[el.name]] -= el.val
+                C_ac[self.branch_idx[el.name], self.branch_idx[el.name]] -= self._value(el)
             elif el.kind == "D":
-                Is, nVt, tt, cj0, phi0, mj, bv, ibv, has_bv = self._diode_params(el.model)
-                if tt > 0.0 or cj0 > 0.0:
-                    vd = self.v_node(x_op, el.nodes[0]) - self.v_node(x_op, el.nodes[1])
-                    self._stamp_g(C_ac, el.nodes[0], el.nodes[1], fns["diode_c_z"](vd, Is, nVt, tt, cj0, phi0, mj, bv, ibv, has_bv))
+                if self._diode(el).charged:
+                    self._stamp_g(C_ac, el.nodes[0], el.nodes[1], self._diode_at(el, x_op)[3])
             elif el.kind == "M":
                 nd, ng, ns, nb = el.nodes
-                pol, _, _, charge, cgs, cgd, cbd = self._mos_params(el)
-                if charge:
+                pol, ekv, _, charge, cgs, cgd, cgb, _ = self._mos_params(el)
+                if ekv and charge:
                     qc, at = fns["ekv_charge"](*self._mos_bias(el, x_op, pol), *charge), (ng, nd, ns, nb)
                     for i, n in enumerate(at):
                         for j, c in enumerate(at):
                             self._stamp_gm(C_ac, n, "0", c, "0", qc[4 + 4 * i + j])
-                if cgs > 0: self._stamp_g(C_ac, ng, ns, cgs)
-                if cgd > 0: self._stamp_g(C_ac, ng, nd, cgd)
-                if cbd[0] > 0:
-                    vbd = pol * (self.v_node(x_op, nb) - self.v_node(x_op, nd))
-                    self._stamp_g(C_ac, nb, nd, fns["diode_c"](vbd, 0.0, 1.0, 0.0, *cbd))
+                for n, c in ((ns, cgs), (nd, cgd), (nb, cgb), *((n, c) for _, n, c in self._meyer(el, x_op))):
+                    self._stamp_g(C_ac, ng, n, c)
+                for _, n, v, p in self._bulk_junctions(el, pol, x_op):
+                    self._stamp_g(C_ac, nb, n, self._bulk_charge(v, p)[1])
             elif el.kind == "J":
-                pol = self._jfet_params(el.model)[0]
-                for n1, n2, Is, cj0, pb in self._jfet_gate(el):
+                pol = self._jfet(el).pol
+                for n1, n2, Is, ut, cj0, pb in self._jfet_gate(el):
                     if cj0 > 0:
                         vj = pol * (self.v_node(x_op, n1) - self.v_node(x_op, n2))
-                        self._stamp_g(C_ac, n1, n2, fns["diode_c"](vj, Is, VT_NOM, 0.0, cj0, pb, 0.5))
+                        self._stamp_g(C_ac, n1, n2, fns["diode_c"](vj, Is, ut, 0.0, cj0, pb, 0.5))
             elif el.kind == "Q":
-                nc, nb, ne = el.nodes
-                pol, _, be, bc = self._bjt_params(el.model)
-                v = self._bjt_bias(el, x_op, pol)
-                if be:
-                    _, c_be, c_bc = fns["bjt_base_charge"](*v, *be)
-                    self._stamp_gm(C_ac, nb, ne, nb, ne, c_be)
-                    self._stamp_gm(C_ac, nb, ne, nb, nc, c_bc)
-                if bc:
-                    self._stamp_g(C_ac, nb, nc, fns["diode_c"](v[1], *bc))
+                for _, n1, n2, _, caps in self._bjt_charges(el, x_op):
+                    for c1, c2, c in caps:
+                        self._stamp_gm(C_ac, n1, n2, c1, c2, c)
             elif el.kind == "V" and el.ac_mag != 0.0:
                 b_ac[self.branch_idx[el.name]] += el.ac_mag * np.exp(1j * math.radians(el.ac_phase_deg))
             elif el.kind == "I" and el.ac_mag != 0.0:
@@ -1108,7 +1319,7 @@ class MNACircuit:
                 if i2 >= 0: b_ac[i2] += ph
         for k_el in self.couplings:
             l1, l2 = self.elem_by_name[k_el.ref], self.elem_by_name[k_el.ref2]
-            m_val = k_el.val * math.sqrt(max(0.0, l1.val * l2.val))
+            m_val = k_el.val * math.sqrt(max(0.0, self._value(l1) * self._value(l2)))
             b1, b2 = self.branch_idx[l1.name], self.branch_idx[l2.name]
             C_ac[b1, b2] -= m_val
             C_ac[b2, b1] -= m_val
@@ -1144,24 +1355,23 @@ class MNACircuit:
         at = lambda n: self.node_idx.get(n, -1)
         for el in self.deck.elements:
             if el.kind == "R":
-                si = 4.0 * BOLTZMANN_K * TEMP_K / max(1e-15, el.val)
+                si = 4.0 * BOLTZMANN_K * self._temp(el) / max(1e-15, self._value(el))
                 noise_sources.append((at(el.nodes[0]), at(el.nodes[1]), si, 0.0, 1.0))
             elif el.kind == "D":
-                Is, nVt, _, _, _, _, bv, ibv, has_bv = self._diode_params(el.model)
                 vd = self.v_node(x_op, el.nodes[0]) - self.v_node(x_op, el.nodes[1])
-                id_dc = abs(fns["diode_i_z"](vd, Is, nVt, bv, ibv, has_bv, 0.0))
+                id_dc = abs(self._diode_at(el, x_op)[0] - self.gmin * vd)
                 noise_sources.append((at(el.nodes[0]), at(el.nodes[1]), 2.0 * Q_ELEM * id_dc, *self._flicker(el, id_dc)))
             elif el.kind == "M":
                 nd, _, ns, _ = el.nodes
                 noise_sources.append((at(nd), at(ns), *self._mos_noise(el, x_op)))
             elif el.kind == "J":
                 nd, ng, ns = el.nodes
-                pol, vto, beta, lam = self._jfet_params(el.model)
+                pol, (vto, beta, lam), _ = self._jfet(el)
                 a = (pol * (self.v_node(x_op, ng) - self.v_node(x_op, ns)), pol * (self.v_node(x_op, nd) - self.v_node(x_op, ns)), vto, beta, lam, 0.0)
-                noise_sources.append((at(nd), at(ns), (8.0 / 3.0) * BOLTZMANN_K * TEMP_K * abs(fns["jfet_gm"](*a)), *self._flicker(el, fns["jfet_ids"](*a))))
+                noise_sources.append((at(nd), at(ns), (8.0 / 3.0) * BOLTZMANN_K * self._temp(el) * abs(fns["jfet_gm"](*a)), *self._flicker(el, fns["jfet_ids"](*a))))
             elif el.kind == "Q":
-                nc, nb, ne = el.nodes
-                pol, currents, *_ = self._bjt_params(el.model)
+                nc, nb, ne = el.nodes[:3]
+                pol, currents, *_ = self._bjt(el)
                 ic_dc, ib_dc = map(abs, fns["bjt_currents"](*self._bjt_bias(el, x_op, pol), *currents, 0.0)[:2])
                 noise_sources.append((at(nc), at(ne), 2.0 * Q_ELEM * ic_dc, 0.0, 1.0))
                 noise_sources.append((at(nb), at(ne), 2.0 * Q_ELEM * ib_dc, *self._flicker(el, ib_dc)))
@@ -1205,7 +1415,7 @@ class MNACircuit:
             if el.kind == "R":
                 # f_n1 += (v1 - v2)/R => df_n1/dR = -(v1 - v2)/R^2
                 dv = self.v_node(x_op, el.nodes[0]) - self.v_node(x_op, el.nodes[1])
-                df_dp = -dv / (el.val ** 2)
+                df_dp = -dv / (self._value(el) * el.val)
                 a1 = adj[self.node_idx[el.nodes[0]]] if el.nodes[0] != "0" else 0.0
                 a2 = adj[self.node_idx[el.nodes[1]]] if el.nodes[1] != "0" else 0.0
                 dv_dp = -float((a1 - a2) * df_dp)
@@ -1221,10 +1431,14 @@ class MNACircuit:
                 dv_dp = -float(a1 - a2)
                 items.append(dict(element=el.name, param="DC", value=el.dc, dv_dp=dv_dp, norm=dv_dp * el.dc))
             elif el.kind == "D":
-                Is, nVt, _, _, _, _, bv, ibv, has_bv = self._diode_params(el.model)
+                Is, nVt, bv, ibv, has_bv = self._diode(el).junction
                 vd = self.v_node(x_op, el.nodes[0]) - self.v_node(x_op, el.nodes[1])
                 id_only = fns["diode_i_z"](vd, Is, nVt, *NO_BREAKDOWN, 0.0)
                 df_dIs = id_only / max(1e-30, Is)
+                ikf, isr, vtr, _, _, vj, mj = self._diode(el).rest
+                if ikf > 0.0:
+                    slope = lambda knee: fns["diode_all"](vd, Is, nVt, *NO_BREAKDOWN, 0.0, knee, isr, vtr, 0.0, 0.0, vj, mj)[1]
+                    df_dIs *= slope(ikf) / max(1e-300, slope(0.0))
                 a1 = adj[self.node_idx[el.nodes[0]]] if el.nodes[0] != "0" else 0.0
                 a2 = adj[self.node_idx[el.nodes[1]]] if el.nodes[1] != "0" else 0.0
                 dv_dIs = -float((a1 - a2) * df_dIs)
@@ -1280,6 +1494,23 @@ class MNACircuit:
         return dict(kind="dc", sweep=sweep1, src=src1,
                     traces={k: np.asarray(v) for k, v in traces.items()}, worst_kcl=worst)
 
+    def _start_uic(self) -> tuple[np.ndarray, dict[str, float], float, int]:
+        """The start of `.tran ... uic`: no operating point, only what .ic and the IC of capacitors and inductors say."""
+        x = np.zeros(self.dim)
+        for n, v in self.deck.ic.items():
+            if n in self.node_idx:
+                x[self.node_idx[n]] = v
+        for el in self.deck.elements:
+            if el.kind == "L":
+                x[self.branch_idx[el.name]] = el.extra.get("ic", 0.0)
+        for _ in range(2):
+            self.closed = {el.name: self._switch(el, x)[0] for el in self.deck.elements if el.kind == "S"}
+        state = self.eval_residual_and_jacobian(x, t=0.0)[2]
+        for el in self.deck.elements:
+            if el.kind == "C" and "ic" in el.extra:
+                state[f"q:{el.name}"] = self._value(el) * el.extra["ic"]
+        return x, state, 0.0, 0
+
     def run_tran(self, tstep: float, tstop: float) -> dict[str, Any]:
         """Transient with the step set by local truncation error; samples land on multiples of tstep.
 
@@ -1289,21 +1520,39 @@ class MNACircuit:
         corrector's charge (or flux) minus what the previous three points predict, scaled to the
         rule's own truncation error.
         `.option step=fixed` turns the control off and never steps past an output.
+        A switch flips at the end of a step: one that would flip inside a step shortens it, and the flip
+        is a corner like those of the sources.
         """
         n = max(1, math.ceil(tstop / tstep - 1e-9))
         dt = tstop / n
         tiny, h_min = 1e-9 * dt, 1e-6 * dt
         fixed = self.deck.options.get("step") == "fixed"
         gear = self.deck.options.get("method", "trap") == "gear"
-        h_max = dt if fixed else max(dt, tstop / 50.0)
+        h_max = min(dt if fixed else max(dt, tstop / 50.0), self.deck.tran.get("max") or np.inf)
+        # A circuit without charges has no truncation error to say how fast its sources are.
+        h_max = min([h_max, *(1.0 / (32.0 * el.wave.args[2]) for el in self.deck.elements if el.wave and el.wave.kind == "sin" and len(el.wave.args) > 2 and el.wave.args[2] > 0.0)])
 
-        x, state, worst, _ = self.solve_nr(t=0.0, apply_ic=bool(self.deck.ic))
+        x, state, worst, _ = self._start_uic() if self.deck.tran.get("uic") else self.solve_nr(t=0.0, apply_ic=bool(self.deck.ic))
+        switches = [el for el in self.deck.elements if el.kind == "S"]
         out = np.zeros((n + 1, self.dim))
         out[0] = x
         q_keys = [k for k in state if k.startswith(("q:", "phi:"))]
         charges = lambda st: np.array([st[k] for k in q_keys])
         rates = lambda st: np.array([st["v:" + k[4:] if k.startswith("phi:") else "i:" + k[2:]] for k in q_keys])     # dq/dt, dphi/dt
         q_max = np.maximum(Q_FLOOR, np.abs(charges(state)))
+        # A junction that has stopped conducting holds a tiny part of its largest charge, and that part sets its
+        # voltage. So a charge that is not a plain capacitor's counts by what it is now, or what its voltage makes of its capacitance.
+        curved = [(i, "s:" + k[2:], "u:" + k[2:]) for i, k in enumerate(q_keys) if "s:" + k[2:] in state]
+        at = np.array([i for i, *_ in curved], dtype=int)
+        u_max = np.array([state[u] for *_, u in curved])
+
+        def scale(q: np.ndarray, st: dict[str, float]) -> np.ndarray:
+            """What each charge's error is measured against."""
+            size = np.maximum(q_max, np.abs(q))
+            if curved:
+                now = np.array([st[c] for _, c, _ in curved]) * np.maximum(u_max, [st[u] for *_, u in curved])
+                size[at] = np.maximum(Q_FLOOR, np.minimum(size[at], np.maximum(np.abs(q[at]), now)))
+            return size
         x_max = np.maximum(np.where(np.arange(self.dim) < self.n_nodes, 1e-6, 1e-9), np.abs(x))
         marks = sorted({c for el in self.deck.elements if el.wave for c in el.wave.corners(tstop) if tiny < c < tstop - tiny})
 
@@ -1315,9 +1564,11 @@ class MNACircuit:
             # qs: charge history from the corner on. xs: solution history from the first step after
             # it, because currents and resistive voltages may jump at the corner itself.
             qs, xs = [(t, charges(state))], []
-            h, land = dt / 256.0, fixed
+            h, land, cross = dt / 256.0, fixed, None
             while mark - t > tiny:
                 end = nxt * dt if land and nxt <= n and nxt * dt < mark - tiny else mark
+                if cross is not None and tiny < cross - t < end - t:
+                    end = cross
                 left = end - t
                 h_now = left if h >= left - tiny else h if fixed or h <= left / 2.0 else left / 2.0
                 t_new = end if h_now == left else t + h_now
@@ -1333,11 +1584,11 @@ class MNACircuit:
                 else:
                     ag0 = 2.0 / h_now
                     hist = -ag0 * qs[-1][1] - rates(state)
-                ctx = dict(ag0=ag0, hist=dict(zip(q_keys, hist.tolist())))
+                ctx = dict(ag0=ag0, state=state, hist=dict(zip(q_keys, hist.tolist())))
                 try:
                     x_new, st_new, kcl, _ = self.solve_nr(x_init=x, t=t_new, tran_ctx=ctx)
                 except Drift:
-                    if fixed or h_now <= h_min:
+                    if fixed or h_now <= 1.001 * h_min:
                         raise
                     rejected, h = rejected + 1, h_now / 8.0
                     continue
@@ -1354,7 +1605,7 @@ class MNACircuit:
                     else:
                         c = h_now ** 3 / 2.0
                     d = divided_differences(ts, [p[1] for p in qs] + [q_new])[-1]
-                    err_q = float(np.max(c * np.abs(d) / (TRAN_RELTOL * np.maximum(q_max, np.abs(q_new)))))
+                    err_q = float(np.max(c * np.abs(d) / (TRAN_RELTOL * scale(q_new, st_new))))
                 if not fixed and len(xs) == 3:
                     ts = [p[0] for p in xs] + [t_new]
                     c = h_now * h_now / 4.0 * (t_new - ts[1])
@@ -1376,6 +1627,17 @@ class MNACircuit:
                 if err_x > 1.0 and not land and nxt <= n and nxt * dt < t_new - tiny:
                     rejected, land = rejected + 1, True
                     continue
+                flips, aims = [], []
+                for el in switches:
+                    now, past, size = self._switch(el, x_new)
+                    if now != self.closed[el.name]:
+                        flips.append(el.name)
+                        tol, before = 1e-6 * max(size, 1e-3), self._switch(el, x)[1]
+                        if abs(past) > tol and h_now > 1.001 * h_min and before * past < 0.0:
+                            aims.append(t + h_now * (abs(before) + 0.5 * tol) / (abs(before) + abs(past)))
+                if aims:
+                    rejected, cross = rejected + 1, max(t + h_min, min(aims))
+                    continue
                 land = fixed or err_x > 1.0
                 steps += 1
 
@@ -1389,8 +1651,16 @@ class MNACircuit:
                     out[nxt] = x_new if abs(nxt * dt - t_new) <= tiny else newton_poly(ts, d, nxt * dt)
                     nxt += 1
                 qs = [*qs[-2:], (t_new, q_new)]
+                if curved:
+                    u_max = np.maximum(u_max, [st_new[u] for *_, u in curved])
                 q_max, x_max = np.maximum(q_max, np.abs(q_new)), np.maximum(x_max, np.abs(x_new))
                 t, x, state, worst = t_new, x_new, st_new, max(worst, kcl)
+                if flips:
+                    self.closed.update((k, not self.closed[k]) for k in flips)
+                    start = (t, x, state, nxt)
+                    qs, xs = [(t, q_new)], []
+                    h, land, cross = dt / 256.0, fixed, None
+                    continue
 
                 grow = 2.0 if fixed or len(qs) == 2 else min(2.0, 0.8 / math.cbrt(max(1e-9, err_q)))
                 if h_now == left and not first and grow >= 1.0:
@@ -1399,7 +1669,8 @@ class MNACircuit:
                     h = min(h_max, max(h_min, h_now * max(0.5, grow)))
 
         labels = [*(f"v({k})" for k in self.node_idx), *(f"i({el.name})" for el in self.branch_elems)]
-        return dict(kind="tran", time=np.arange(n + 1) * dt, traces={k: out[:, i].copy() for i, k in enumerate(labels) if "#" not in k},
+        kept = max(0, math.ceil(self.deck.tran.get("start", 0.0) / dt - 1e-9))
+        return dict(kind="tran", time=np.arange(kept, n + 1) * dt, traces={k: out[kept:, i].copy() for i, k in enumerate(labels) if "#" not in k},
                     worst_kcl=worst, steps=steps, rejected=rejected)
 
 

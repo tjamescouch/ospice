@@ -8,8 +8,8 @@
   "browser": "ok"
  },
  "analog-course/classd": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "analog-course/classe": {
   "python": "refused",
@@ -36,8 +36,8 @@
   "browser": "refused"
  },
  "circuit-lab/bjt-ce-amp": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "circuit-lab/cmos-inverter": {
   "python": "wrong",
@@ -48,19 +48,19 @@
   "browser": "ok"
  },
  "circuit-lab/rectifier-halfwave": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "kicad-examples/ex1-trans-amp": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "learning-ngspice/01-amp-op-inversor": {
   "python": "refused",
   "browser": "refused"
  },
  "learning-ngspice/01-dac-adc-sample-hold": {
-  "python": "wrong",
+  "python": "refused",
   "browser": "refused"
  },
  "learning-ngspice/01-sallen-key-passa-baixa-passa-alta": {
@@ -84,8 +84,8 @@
   "browser": "ok"
  },
  "learning-ngspice/somador-4bits-digital": {
-  "python": "wrong",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "lm358-detector/lm358-emf-detector": {
   "python": "ok",
@@ -116,28 +116,28 @@
   "browser": "refused"
  },
  "mirch/nodeset": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "mirch/ota": {
-  "python": "unsolved",
-  "browser": "unsolved"
+  "python": "ok",
+  "browser": "ok"
  },
  "mirch/three": {
   "python": "ok",
   "browser": "ok"
  },
  "motor-control/antiwindup": {
-  "python": "wrong",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "motor-control/linear": {
   "python": "ok",
   "browser": "ok"
  },
  "motor-control/saturated": {
-  "python": "wrong",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "ngspice-lib/test-hysteresis": {
   "python": "refused",
@@ -152,8 +152,8 @@
   "browser": "refused"
  },
  "ngspice-lib/test-wattmeter": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "opa365-sallen-key/fig86-ac-ideal": {
   "python": "ok",
@@ -164,36 +164,36 @@
   "browser": "ok"
  },
  "own/bjt-area": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "own/bjt-base-push": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "own/bjt-gummel": {
   "python": "ok",
   "browser": "ok"
  },
  "own/bjt-hot": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "own/bjt-saturated-switch": {
   "python": "ok",
   "browser": "ok"
  },
  "own/gear-buck": {
-  "python": "wrong",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "own/gear-rectifier": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "own/gear-rlc": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "own/gear-stiff": {
   "python": "ok",
@@ -204,36 +204,40 @@
   "browser": "ok"
  },
  "own/mos-bulk-diode": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "own/mos-default-size": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "own/mos-output": {
   "python": "ok",
   "browser": "ok"
  },
  "own/mos-oxide": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "own/mos-ring": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "own/opamp-buffer": {
   "python": "ok",
   "browser": "ok"
  },
  "own/opamp-inverting": {
-  "python": "unsolved|wrong",
-  "browser": "unsolved"
+  "python": "ok",
+  "browser": "ok"
+ },
+ "own/opamp-latch": {
+  "python": "wrong",
+  "browser": "wrong"
  },
  "own/opamp-macro-schmitt": {
-  "python": "unsolved",
-  "browser": "unsolved"
+  "python": "ok",
+  "browser": "ok"
  },
  "own/opamp-open-loop": {
   "python": "ok",
@@ -244,12 +248,12 @@
   "browser": "ok"
  },
  "own/tol-diode-chain": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "own/tol-floating-high-z": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "own/tol-long-settle": {
   "python": "ok",
@@ -260,32 +264,32 @@
   "browser": "ok"
  },
  "own/tol-wide-range": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "python-ngspice/leddrop": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "python-ngspice/vdub": {
-  "python": "timeout",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "python-ngspice/vdubmult": {
   "python": "timeout",
-  "browser": "wrong"
+  "browser": "ok"
  },
  "python-ngspice/vdubtry": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "spice-pedals/toronto": {
-  "python": "unsolved",
-  "browser": "unsolved"
+  "python": "refused",
+  "browser": "refused"
  },
  "spiceanalyst/hier": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "spicenn/cell-char": {
   "python": "ok",
@@ -300,8 +304,8 @@
   "browser": "refused"
  },
  "spicenn/xor-circuit": {
-  "python": "unsolved",
-  "browser": "unsolved"
+  "python": "ok",
+  "browser": "ok"
  },
  "spicesharp/active-anti-alias-filter": {
   "python": "ok",
@@ -352,7 +356,7 @@
   "browser": "refused"
  },
  "voltwick/ring-oscillator": {
-  "python": "crash",
+  "python": "refused",
   "browser": "refused"
  }
 }

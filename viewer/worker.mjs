@@ -2,7 +2,7 @@
 // Out: {step} or {progress} while it works, then {deck, result}, {mc} or {error}.
 import {parseDeck} from './spice.mjs';
 import {optimize} from './optimize.mjs';
-import {defaultMc, monteCarlo, openGpu} from './mc.mjs';
+import {Trials, beyondGpu, defaultMc, monteCarlo, openGpu} from './mc.mjs';
 
 const WITHOUT_GPU = 256;                                  // trials for the double-precision engine alone
 
@@ -15,7 +15,7 @@ onmessage = async ({data}) => {
     if (deck.optimize) ({deck} = optimize(deck));         // the spread is around the sized circuit
     const device = await openGpu().catch(() => null), mc = deck.mc ?? defaultMc(deck);
     const given = !!deck.mc;
-    if (!device) deck.mc = {...mc, trials: Math.min(mc.trials, WITHOUT_GPU)};
+    if (!device || beyondGpu(new Trials(deck))) deck.mc = {...mc, trials: Math.min(mc.trials, WITHOUT_GPU)};
     postMessage({mc: {...await monteCarlo(deck, device, {onProgress: progress => often({progress})}), given, asked: mc.trials}});
   } catch (e) { postMessage({error: e.message}); }
 };

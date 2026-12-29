@@ -110,6 +110,50 @@ RH h 0 1k
 .mc 64 R*(5%) L*(5%) C1(10%) E1(3%) target tran(v(out),40u) tran(v(e),18u) tran(v(f),24u) tran(v(h),24u)
 .end""",
 }
+DECKS |= {
+    "hot_bjt": """* series and shared terminal resistance, transit-time rise, substrate, at 60 C
+VCC vcc 0 DC 12
+VIN in 0 DC 0 AC 1
+CIN in b 10u
+R1 vcc b 47k
+R2 b 0 10k
+RC vcc c 4.7k
+RE e f 900
+RF f 0 100
+CE e f 100n
+Q1 c b e 0 QN 2
+Q2 0 c o QP
+RO vcc o 4.7k
+.model QN NPN(IS=1e-14 BF=200 VAF=100 CJE=10p CJC=4p TF=0.3n XTF=2 VTF=5 ITF=10m CJS=3p MJS=0.4 VJS=0.7 RB=100 RC=50 RE=5)
+.model QP PNP(IS=1e-15 BF=60 VAF=50 CJE=2p CJC=2p CJS=2p TF=1n)
+.temp 60
+.ac dec 10 1k 1g
+.mc 64 R*(5%) Q1.BF(40%) Q1.CJS(20%) target dc(v(c)) dc(v(o)) ac_db(v(o),1k) ac_db(v(o),20meg)
+.end""",
+    "diode_extras": """* series resistance, knee, recombination, area
+VIN in 0 SIN(1 5 10k)
+RS1 in a 50
+D1 a out DM 2
+RL out 0 1k
+CL out 0 1u
+.model DM D(IS=1e-12 N=1.2 RS=1.5 IKF=20m ISR=1e-9 CJO=20p TT=5n BV=40)
+.temp 50
+.tran 1u 200u
+.mc 64 R*(5%) CL(10%) DM.IS(30%) target dc(v(a)) tran(v(out),30u) tran(v(out),200u)
+.end""",
+    "bulk_diodes": """* body diode conducting for half of the time, with bottom and sidewall charge
+VIN in 0 SIN(0 3 1meg)
+R1 in d 1k
+M1 d 0 0 0 NM W=20u L=1u AD=100p AS=100p PD=50u PS=50u
+M2 vdd in s vdd PM W=20u L=1u AD=100p AS=100p PD=50u PS=50u
+R2 s 0 10k
+VDD vdd 0 5
+.model NM NMOS(VTO=0.7 KP=100u CJ=2e-4 CJSW=1e-9 PB=0.9 MJ=0.5 MJSW=0.33 CGBO=2e-10 CGSO=3e-10 CGDO=3e-10 RD=20)
+.model PM PMOS(VTO=-0.8 KP=40u CJ=2e-4 CJSW=1e-9)
+.tran 10n 2u
+.mc 64 R*(5%) M*.VTO(20m gauss) target tran(v(d),0.75u) tran(v(d),1.25u) tran(v(s),1.8u)
+.end""",
+}
 
 # How far 32 bits may be from double precision: dB and degrees as they are, a frequency relative,
 # a voltage relative to the largest or to 1 V.
@@ -195,6 +239,17 @@ def test_drawn_trials_against_ngspice():
                 f, v = ng["ac"]["frequency"].real, ng["ac"]["v(c)"]
                 assert got[0] == pytest.approx(float(ng["op"]["v(c)"][0].real), abs=1e-3)
                 assert got[1] == pytest.approx(float(np.interp(4.0, np.log10(f), 20 * np.log10(np.abs(v)))), abs=1e-2)
+
+
+@pytest.mark.parametrize("card,why", [
+    ("B1 x 0 V=2*v(a)\nRX x 0 1k", "expression source"), ("S1 a 0 a 0 SX\n.model SX SW(VT=9 RON=1 ROFF=1meg)", "switch"),
+    ("Q1 a a 0 QX\n.model QX NPN(CJC=1p XCJC=0.5 RB=10)", "XCJC"), ("M1 a a 0 0 MX\n.model MX NMOS(TOX=20n)", "Meyer")])
+def test_what_the_gpu_lacks_is_named_and_solved_in_double_precision(card, why):
+    text = f"* beyond\nV1 in 0 1\nR1 in a 1k\n{card}\n.tran 1u 10u\n.mc 8 R1(5%) target tran(v(a),5u)\n.end"
+    # A device that must not be touched: were it used, this would throw.
+    r = node("out = await monteCarlo(parseDeck(text), {}); out.targets = out.targets.map(t => Array.from(t.got));", text)
+    assert why in r.get("beyond", ""), r
+    assert r["batch"] == 0 and np.isfinite(table(r["targets"])).all()
 
 
 def test_batches_give_the_same_answers():

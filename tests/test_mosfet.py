@@ -191,13 +191,13 @@ M1 d g1 s b mm W=20u L=2u
 @both
 @pytest.mark.parametrize("where", ["top", "subckt"])
 def test_three_node_mosfet_ties_its_bulk_to_its_source(engine, where):
-    """No W or L on the line, so the model name is its last word. ngspice needs the bulk named and has other default sizes."""
+    """No W or L on the line, so the model name is its last word. ngspice needs the bulk named."""
     def deck(m):
         body = f"R1 vdd d 10k\n{m}\nRs s 0 1k"
         body = body if where == "top" else f".subckt stage vdd g d s\n{body}\n.ends\nX1 vdd g d s stage"
         return f"* three nodes\nVdd vdd 0 5\nVg g 0 3\n{body}\n.model NM NMOS(LEVEL=1 VTO=1 KP=2e-4 GAMMA=0.5 PHI=0.7 LAMBDA=0.02)\n.op\n.end"
     ours = ENGINES[engine](deck("M1 d g s NM"))
-    ref = ngspice_oracle.run(deck("M1 d g s s NM W=10u L=1u"), vt=ospice.VT_NOM)
+    ref = ngspice_oracle.run(deck("M1 d g s s NM"), vt=ospice.VT_NOM)
     for v in ("v(d)", "v(s)"):
         assert ours["op"][1][v][0] == pytest.approx(ref["op"][v][0], rel=1e-6)
 
@@ -207,7 +207,7 @@ def test_browser_expansion_reads_the_shortest_line_of_every_element_as_written()
     lines = ["R1 a 0 1k", "C1 a 0 1n", "L1 a 0 1u", "L2 b 0 1u", "K1 L1 L2 0.9", "V1 a 0", "I1 a 0", "D1 a 0", "J1 a b 0", "Q1 a b 0",
              "M1 a b 0 NM", "M2 a b 0 c NM", "E1 a 0 b 0 2", "G1 a 0 b 0 2", "F1 a 0 V1 2", "H1 a 0 V1 2"]
     js = "import {parseDeck} from './viewer/spice.mjs'; const d = parseDeck(process.argv[1]); console.log(JSON.stringify([d.topElements, d.elements]));"
-    p = subprocess.run(["node", "--input-type=module", "-e", js, "\n".join(["* short", *lines, ".end"])], text=True, capture_output=True, cwd=str(ospice.HERE))
+    p = subprocess.run(["node", "--input-type=module", "-e", js, "\n".join(["* short", *lines, ".model NM NMOS", ".end"])], text=True, capture_output=True, cwd=str(ospice.HERE))
     assert p.returncode == 0, p.stderr
     written, expanded = json.loads(p.stdout)
     assert len(written) == len(lines) and expanded == written

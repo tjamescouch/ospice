@@ -39,6 +39,18 @@ diode_q_z(v, Is, nVt, tt, cj0, phi0, mj, bv, ibv, hasBv) =
   tt * diode_i_z(v, Is, nVt, bv, ibv, hasBv, 0.0) + diode_q_dep(v, cj0, phi0, mj)
 diode_c_z(v, Is, nVt, tt, cj0, phi0, mj, bv, ibv, hasBv) = '[v] diode_q_z(v, Is, nVt, tt, cj0, phi0, mj, bv, ibv, hasBv)
 
+-- The diode of a D card: the law above plus two refinements that are off at zero.
+--   ikf       1 / IKF: at high injection the current grows as exp(v / 2 nVt)
+--   isr, vtr  recombination in the depletion region, ISR and kT/q times NR
+diode_high(i, ikf) = i / (1.0 + sqrt(max(1e-30, max(0.0, i) * ikf)))
+diode_rec(v, isr, vtr, phi0, mj) = isr * (lim_exp(v / vtr) - 1.0) * ((1.0 - v / phi0) ^ 2 + 0.005) ^ (0.5 * mj)
+diode_id(v, Is, nVt, bv, ibv, hasBv, gmin, ikf, isr, vtr, tt, cj0, phi0, mj) =
+  diode_high(diode_i_z(v, Is, nVt, bv, ibv, hasBv, 0.0) + diode_rec(v, isr, vtr, phi0, mj), ikf) + gmin * v
+diode_gd(v, Is, nVt, bv, ibv, hasBv, gmin, ikf, isr, vtr, tt, cj0, phi0, mj) = '[v] diode_id(v, Is, nVt, bv, ibv, hasBv, gmin, ikf, isr, vtr, tt, cj0, phi0, mj)
+diode_qd(v, Is, nVt, bv, ibv, hasBv, gmin, ikf, isr, vtr, tt, cj0, phi0, mj) =
+  tt * diode_id(v, Is, nVt, bv, ibv, hasBv, 0.0, ikf, isr, vtr, tt, cj0, phi0, mj) + diode_q_dep(v, cj0, phi0, mj)
+diode_cd(v, Is, nVt, bv, ibv, hasBv, gmin, ikf, isr, vtr, tt, cj0, phi0, mj) = '[v] diode_qd(v, Is, nVt, bv, ibv, hasBv, gmin, ikf, isr, vtr, tt, cj0, phi0, mj)
+
 -- 2. Shichman-Hodges (SPICE Level-1) MOSFET: symmetric under drain-source reversal (vds < 0).
 --    Caller passes pol * V_gs, pol * V_ds, pol * V_bs (pol = +1 NMOS, -1 PMOS).
 mos_fwd(vgst, vds_pos, kp, lam) =
@@ -69,6 +81,25 @@ mos_gn_fwd(vgst, vds_pos, kp) =
 mos_gn(vgs, vds, vbs, vt, kp, gam, phi) =
   (vds >= 0.0) * mos_gn_fwd(vgs - mos_vt(vbs, vt, gam, phi), max(0.0, vds), kp) +
   (vds <  0.0) * mos_gn_fwd(vgs - vds - mos_vt(vbs - vds, vt, gam, phi), max(0.0, 0.0 - vds), kp)
+
+-- Meyer's gate capacitances from an oxide capacitance cox = W L C'ox, in the order SPICE has them: the
+-- gate-bulk capacitance fades as the channel forms, then two thirds of cox moves to the source and,
+-- below saturation, to the drain. They are not derivatives of a charge; the engine integrates them.
+meyer_sat(vgst) = max(0.025, vgst)                       -- SPICE's floor under the saturation voltage
+meyer_chan(vgst, phi, cox) = 2.0 / 3.0 * cox * max(0.0, min(1.0, 1.0 + 2.0 * vgst / phi))
+meyer_near(vgst, vd) = (vd < s) * (1.0 - ((s - vd) / (2.0 * s - vd)) ^ 2) + (vd >= s)
+  where s = meyer_sat(vgst)
+meyer_far(vgst, vd) = (vd < s) * (1.0 - (s / (2.0 * s - min(vd, s))) ^ 2)
+  where s = meyer_sat(vgst)
+meyer_gst(vgs, vds, vbs, vt, gam, phi) =
+  (vds >= 0.0) * (vgs - mos_vt(vbs, vt, gam, phi)) + (vds < 0.0) * (vgs - vds - mos_vt(vbs - vds, vt, gam, phi))
+mos_cgs(vgs, vds, vbs, vt, gam, phi, cox) =
+  meyer_chan(g, phi, cox) * ((vds >= 0.0) * meyer_near(g, max(0.0, vds)) + (vds < 0.0) * meyer_far(g, max(0.0, 0.0 - vds)))
+  where g = meyer_gst(vgs, vds, vbs, vt, gam, phi)
+mos_cgd(vgs, vds, vbs, vt, gam, phi, cox) =
+  meyer_chan(g, phi, cox) * ((vds >= 0.0) * meyer_far(g, max(0.0, vds)) + (vds < 0.0) * meyer_near(g, max(0.0, 0.0 - vds)))
+  where g = meyer_gst(vgs, vds, vbs, vt, gam, phi)
+mos_cgb(vgs, vds, vbs, vt, gam, phi, cox) = cox * max(0.0, min(1.0, 0.0 - meyer_gst(vgs, vds, vbs, vt, gam, phi) / phi))
 
 -- 3. Shichman-Hodges Junction FET (JFET, NJF / PJF):
 --    Caller passes pol * V_gs, pol * V_ds (pol = +1 NJF with Vto < 0; -1 PJF with pol*Vto < 0).
@@ -113,11 +144,14 @@ bjt_ic_bc(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gm
 bjt_ib_be(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin) = '[vbe] bjt_ib(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin)
 bjt_ib_bc(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin) = '[vbc] bjt_ib(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin)
 
--- Base-emitter charge. Through qb it depends on v_bc as well, so it has two capacitances.
-bjt_qbe(vbe, vbc, Is, vf, vr, iva, ivb, ikf, ikr, tf, cje, vje, mje) =
-  tf * bjt_if(vbe, Is, vf) * bjt_inv_qb(vbe, vbc, Is, vf, vr, iva, ivb, ikf, ikr) + diode_q_dep(vbe, cje, vje, mje)
-bjt_cbe_be(vbe, vbc, Is, vf, vr, iva, ivb, ikf, ikr, tf, cje, vje, mje) = '[vbe] bjt_qbe(vbe, vbc, Is, vf, vr, iva, ivb, ikf, ikr, tf, cje, vje, mje)
-bjt_cbe_bc(vbe, vbc, Is, vf, vr, iva, ivb, ikf, ikr, tf, cje, vje, mje) = '[vbc] bjt_qbe(vbe, vbc, Is, vf, vr, iva, ivb, ikf, ikr, tf, cje, vje, mje)
+-- Base-emitter charge. Through qb it depends on v_bc as well, so it has two capacitances. The transit
+-- time rises at high current and low v_bc: xtf = XTF, ivtf = 1 / (1.44 VTF), itf = ITF.
+bjt_push(i, vbc, xtf, ivtf, itf) = 1.0 + xtf * exp(min(80.0, vbc * ivtf)) * (max(0.0, i) / (max(1e-30, i) + itf)) ^ 2
+bjt_qbe(vbe, vbc, Is, vf, vr, iva, ivb, ikf, ikr, tf, cje, vje, mje, xtf, ivtf, itf) =
+  tf * i * bjt_push(i, vbc, xtf, ivtf, itf) * bjt_inv_qb(vbe, vbc, Is, vf, vr, iva, ivb, ikf, ikr) + diode_q_dep(vbe, cje, vje, mje)
+  where i = bjt_if(vbe, Is, vf)
+bjt_cbe_be(vbe, vbc, Is, vf, vr, iva, ivb, ikf, ikr, tf, cje, vje, mje, xtf, ivtf, itf) = '[vbe] bjt_qbe(vbe, vbc, Is, vf, vr, iva, ivb, ikf, ikr, tf, cje, vje, mje, xtf, ivtf, itf)
+bjt_cbe_bc(vbe, vbc, Is, vf, vr, iva, ivb, ikf, ikr, tf, cje, vje, mje, xtf, ivtf, itf) = '[vbc] bjt_qbe(vbe, vbc, Is, vf, vr, iva, ivb, ikf, ikr, tf, cje, vje, mje, xtf, ivtf, itf)
 
 -- 5. EKV-style all-region MOSFET (LEVEL=44). Terminal voltages are already multiplied by pol;
 --    everything depends on differences to the bulk, and source and drain are interchangeable.
