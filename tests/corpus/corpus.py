@@ -3,6 +3,7 @@
     python tests/corpus/corpus.py [--filter x] [--offline] [--update-baseline] [--report-md f] [--report-json f]
 
 manifest.json names the decks and the commit each comes from; baseline.json records how each fares.
+Where rounding decides how a deck fails, its entry reads "unsolved|wrong"; add the second word by hand.
 A downloaded deck is untrusted. ngspice runs commands, shell commands among them, from a .control block, a line
 that starts with *# and a file that starts with *ng_script, so none of these reaches it: only the analyses a
 block asks for are kept, as cards. Included files have to lie inside the same repository.
@@ -354,7 +355,7 @@ def compare(results: dict, baseline: dict) -> tuple[list[str], list[str]]:
             continue
         for name in ENGINES:
             was, now = baseline.get(key, {}).get(name), r[name]["status"]
-            if was != now:
+            if now not in (was or "").split("|"):
                 (better if was and now == "ok" else worse).append(f"{key} [{name}]: {was or 'not recorded'} -> {now}. {r[name]['detail']}")
     return worse, better
 
@@ -403,7 +404,7 @@ def main() -> int:
         if broken:
             print("not recorded, because these did not run:", *broken, file=sys.stderr)
             return 1
-        baseline.update({k: {n: r[n]["status"] for n in ENGINES} for k, r in results.items()})
+        baseline.update({k: {n: was if (now := r[n]["status"]) in (was := baseline.get(k, {}).get(n, "")).split("|") else now for n in ENGINES} for k, r in results.items()})
         if not args.filter:
             baseline = {k: baseline[k] for k in results}
         path.write_text(json.dumps(dict(sorted(baseline.items())), indent=1) + "\n")

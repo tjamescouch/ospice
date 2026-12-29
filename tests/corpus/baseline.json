@@ -228,7 +228,7 @@
   "browser": "ok"
  },
  "own/opamp-inverting": {
-  "python": "unsolved",
+  "python": "unsolved|wrong",
   "browser": "unsolved"
  },
  "own/opamp-macro-schmitt": {

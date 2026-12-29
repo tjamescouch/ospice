@@ -30,7 +30,9 @@ def test_manifest_is_pinned_and_mit():
 
 def test_baseline_has_every_deck_in_both_engines():
     assert set(BASELINE) == {k for k, _, _ in corpus.targets(MANIFEST)}
-    assert all(set(v) == set(corpus.ENGINES) and set(v.values()) <= set(corpus.STATUSES) for v in BASELINE.values())
+    assert all(set(v) == set(corpus.ENGINES) for v in BASELINE.values())
+    words = [s.split("|") for v in BASELINE.values() for s in v.values()]
+    assert all(set(w) <= set(corpus.STATUSES) and (len(w) == 1 or "ok" not in w) for w in words)     # two ways to fail, never pass or fail
 
 
 @pytest.mark.parametrize("evil", [
@@ -94,6 +96,13 @@ def test_gaps():
     assert corpus.gaps("tran", x, {"v(a)": np.array([0, 0.504, 1])}, ref)[0][0] < 1 < corpus.gaps("tran", x, {"v(a)": np.array([0, 0.506, 1])}, ref)[0][0]
     assert corpus.gaps("tran", x, {}, ref)[0][0] == np.inf                                     # a missing node
     assert corpus.gaps("tran", x, {"v(a)": np.array([0, np.nan, 1])}, ref)[0][0] == np.inf
+
+
+def test_a_recorded_pair_allows_either_failure():
+    was = {"a": {"python": "unsolved|wrong", "browser": "ok"}}
+    r = lambda s: {"a": {"python": {"status": s, "detail": ""}, "browser": {"status": "ok", "detail": ""}}}
+    assert corpus.compare(r("wrong"), was) == corpus.compare(r("unsolved"), was) == ([], [])
+    assert len(corpus.compare(r("crash"), was)[0]) == len(corpus.compare(r("ok"), was)[1]) == 1
 
 
 def test_compare_reports_every_change():
