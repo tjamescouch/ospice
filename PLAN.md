@@ -1,0 +1,48 @@
+# Plan: ospice
+
+Written 2026-12-28. Lists what is built on `feat/workbench-schematic-and-adjoint` and the exact remaining stages for handoff.
+
+## Where things stand
+
+| Layer | Files | Verified Status |
+| --- | --- | --- |
+| SEL semiconductor laws & symbolic Jacobians | `sel/devices.sel` | 19 exported kernels (`diode_i_z`/`diode_g_z` Shockley + Zener `BV`/`IBV`, `diode_q`/`diode_c`, Level-1 `mos_*`, `jfet_*`, Ebers–Moll `bjt_*`) compiled via `sel2metal ir` into `viewer/devices.sel.mjs` |
+| Variational DC co-content | `sel/cocontent.sel` | Millar's co-content `@[v: [N]] cocontent(v)` agrees with MNA `.op` to `< 1e-10 V` |
+| WebGPU 2,048-circuit ensemble | `sel/ensemble.sel`, `sel/live.sel`, `live.py` | Compiled to WGSL + execution plans via `sel2metal emit --target wgsl --plan` (`viewer/live/{rectifier,resonator,clipper}-mc`), checked against SEL float64 in `viewer/check.html` |
+| Python & Browser MNA + Adjoint Engine | `ospice.py`, `viewer/spice.mjs` | `R, C, L, K` (coupled inductors), `V, I` (`DC, AC, SIN, PULSE, PWL`), `E, G, F, H`, `D, M, J, Q`, `.subckt`/`.ends` + `X`, `.param`, `.ic`; `.op`, 1D & 2D `.dc`, `.ac`, `.tran`, `.noise`, `.sens`; Python-vs-Browser JS parity `< 1e-9` |
+| Monochrome Workbench & Auto-Schematic | `viewer/index.html`, `viewer/schematic.mjs` | Live IEEE SVG schematic with click-to-probe node voltage pills, `WAVE / BODE`, `FFT SPECTRUM` (THD%), `X–Y PHASE`, `NOISE & SENS`, `WEBGPU 2048x`, dual cursors A/B, zoom/pan, `#deck=` URLs, CSV export |
+
+---
+
+## Remaining Work (Handoff Roadmap)
+
+### 1. `ngspice` Differential Fuzz Corpus in CI (the oracle)
+`owaveform` holds every stage to Icarus Verilog 13.0; `ospice` should hold every analysis to `ngspice` in CI alongside `reference.py`.
+- **1.1** Install `ngspice` (`apt-get install -y ngspice` on Ubuntu CI, `brew install ngspice` locally) and add `tests/ngspice_oracle.py` that runs `ngspice -b -r rawfile.raw` in batch binary mode and parses the rawfile vectors.
+- **1.2** Build a seeded 250-circuit differential fuzz generator (`tests/fuzz_decks.py`) covering passive ladders, multi-diode/Zener clippers, NMOS/PMOS/CMOS stages, NPN/PNP amplifiers, JFET followers, and coupled `K` transformers across `.op`, `.dc`, `.ac`, `.tran`, and `.noise`.
+- **Done when**: all 250 seeded decks agree with `ngspice` within `< 1e-6` relative (`1e-9 V` floor) on `.op`/`.dc`/`.ac`/`.noise` and `< 5e-3` on `.tran`, and run in `.github/workflows/ci.yml`.
+
+### 2. Adaptive LTE Timestep Control, Gear-2 Stiff Integration & Sparse LU
+`ospice.py` and `viewer/spice.mjs` currently step `.tran` on a fixed `dt` using Backward-Euler startup + Trapezoidal integration and dense Gaussian elimination (`O(N^3)`).
+- **2.1** Add Milne / predictor-corrector Local Truncation Error (LTE) estimation on reactive charges/fluxes ($q_C, \phi_L, q_D$) to shrink `dt` automatically across sharp `PULSE` edges and Zener/diode switching knees, and grow `dt` during smooth plateaus, interpolating onto requested output points.
+- **2.2** Add `.option method=gear` (2nd-order BDF / Gear-2) so stiff switching converters and high-$Q$ inductive flybacks damp numerical ringing without needing snubber hacks.
+- **2.3** Replace dense `Float64Array(dim * dim)` elimination in `viewer/spice.mjs` with compressed-sparse-column (CSC) Markowitz-ordered sparse `LU` (reusing the symbolic elimination tree across Newton steps and `.ac` frequency points) so 500–2,000-node post-layout decks solve under 20 ms in the browser.
+- **Done when**: stiff boost/flyback converter decks converge without ringing under `method=gear`, adaptive `.tran` cuts step count by `>= 4x` on sparse pulse trains at equal accuracy, and a 500-node RC/MOS mesh solves `.op` + `.ac` in `< 50 ms` in Node.
+
+### 3. Charge-Conserving Compact Semiconductor Models in `.sel`
+Level-1 Shichman–Hodges and constant/junction-only gate capacitances cannot capture short-channel IC behavior or Ward–Dutton charge conservation.
+- **3.1** Add an EKV / BSIM-lite continuous all-region MOSFET model in `sel/devices.sel` (smooth subthreshold weak-inversion `log(1 + exp(...))` through velocity-saturated strong inversion, body effect $\gamma$, and DIBL) plus Ward–Dutton terminal charges $(Q_G, Q_D, Q_S, Q_B)$ differentiated symbolically via `'[vg]`, `'[vd]`, `'[vs]`, `'[vb]` into all 16 transcapacitances $C_{ij}$ (guaranteeing $\sum_i C_{ij} = 0$ by construction).
+- **3.2** Extend `bjt_*` in `sel/devices.sel` to full Gummel–Poon base-charge modulation ($q_b$ high-level injection knee `IKF`/`IKR` and terminal resistances `RB`, `RC`, `RE` as internal MNA nodes).
+- **3.3** Add `1/f` flicker noise (`KF`, `AF`) to `D`, `M`, `J`, and `Q` inside `run_noise` / `computeNoise`.
+- **Done when**: subthreshold slope measures `n * 60 mV/dec` at 300 K, charge-pump decks conserve total nodal charge to `< 1e-14 C` over 1,000 cycles, and `ngspice` Level-1 / GP benchmarks match.
+
+### 4. Differentiable Circuit Sizing (`argmin` over SPICE Netlists)
+Because `sel/devices.sel` and the MNA adjoint already exist, `ospice` can optimize circuits rather than merely simulate them.
+- **4.1** Extend `sel/cocontent.sel` and adjoint `.ac`/`.tran` sensitivities into an `.optimize` directive (e.g. `.optimize R1(100..100k) C1(1p..1u) target ac_db(v(out), 1k)=0 ac_db(v(out), 10k)<-20`) driven by L-BFGS-B in Python (`sel`) and in the browser worker.
+- **4.2** Generalize `live.py` so arbitrary user SPICE decks (not only the three precompiled `viewer/live/` ensembles) emit custom WebGPU Monte Carlo WGSL shaders on demand or interpret a compact Batched-MNA WGSL kernel in the browser for instant 4,096-trial yield histograms on any netlist.
+- **Done when**: `.optimize` synthesizes a 4th-order Sallen–Key / Chebyshev filter and a CMOS op-amp compensation network to meet gain/phase-margin targets automatically, verified by tests.
+
+### 5. Schematic Capture & Mixed-Signal Co-Simulation with `owaveform` / `sel2rtl`
+- **5.1** Upgrade `viewer/schematic.mjs` from read-only auto-layout + click-to-probe into a bidirectional schematic editor (drag components onto a snap grid, draw orthogonal wires, double-click values to update the SPICE deck in place while preserving hand-authored comments).
+- **5.2** Build an analog-digital bridge (`A2D` Schmitt-trigger / CMOS threshold ports and `D2A` finite-slew / $R_{\text{out}}$ drivers) connecting `owaveform`'s event-driven 4-state Verilog / LUT4 kernel to `ospice`'s continuous MNA solver so a `sel2rtl` digital controller can close the loop around an analog plant in one browser tab.
+- **Done when**: a `sel2rtl`-synthesized PWM digital buck controller drives an `ospice` $LC$ + MOSFET + diode power stage in closed loop in the browser and matches discrete-time reference traces.

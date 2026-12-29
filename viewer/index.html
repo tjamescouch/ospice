@@ -2,67 +2,117 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ospice</title>
+<title>ospice — Open Simulated Program with Integrated Circuit Emphasis</title>
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:#000;color:#e5e5e5;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;overflow:hidden}
-#app{display:grid;grid-template-rows:40px 1fr;height:100vh}
-header{display:flex;align-items:center;gap:12px;padding:0 14px;border-bottom:1px solid #1f1f1f;background:#000}
-.brand{font-weight:700;letter-spacing:1.6px;color:#fff;font-size:12.5px}
-.brand span{color:#666;font-weight:400}
-.sep{width:1px;height:16px;background:#222}
-select,button{background:#090909;color:#e5e5e5;border:1px solid #2a2a2a;padding:4px 10px;font:inherit;cursor:pointer;border-radius:2px}
-select:hover,button:hover{border-color:#666;color:#fff}
+#app{display:grid;grid-template-rows:40px 1fr 24px;height:100vh}
+header{display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid #1c1c1c;background:#000;overflow-x:auto}
+.brand{font-weight:700;letter-spacing:1.8px;color:#fff;font-size:12.5px;white-space:nowrap}
+.brand span{color:#555;font-weight:400}
+.sep{width:1px;height:16px;background:#222;flex:none}
+select,button{background:#070707;color:#d4d4d8;border:1px solid #262626;padding:3px 9px;font:inherit;cursor:pointer;border-radius:2px;white-space:nowrap}
+select:hover,button:hover{border-color:#777;color:#fff}
 button.primary{background:#fff;color:#000;border-color:#fff;font-weight:700}
-button.primary:hover{background:#d4d4d4;border-color:#d4d4d4}
-button.active{border-color:#fff;color:#fff;background:#161616}
+button.primary:hover{background:#d4d4d8;border-color:#d4d4d8}
+button.active{border-color:#fff;color:#fff;background:#171717}
 .ledger{margin-left:auto;color:#888;font-size:11px;white-space:nowrap}
-.ledger b{color:#e5e5e5;font-weight:600}
-main{display:grid;grid-template-columns:390px 1fr;min-height:0}
-#left{display:grid;grid-template-rows:1fr auto;border-right:1px solid #1f1f1f;min-height:0;background:#030303}
-#deck{width:100%;height:100%;background:#030303;color:#e5e5e5;border:0;outline:0;resize:none;padding:14px;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;tab-size:2}
-#opbox{border-top:1px solid #1f1f1f;padding:10px 14px;max-height:190px;overflow:auto;background:#000;font-size:11px;color:#999}
-#opbox table{width:100%;border-collapse:collapse}
-#opbox td{padding:2px 0;border-bottom:1px solid #111}
-#opbox td:last-child{text-align:right;color:#e5e5e5}
-#right{position:relative;display:grid;grid-template-rows:32px 1fr;background:#000;min-height:0}
-#signals{display:flex;align-items:center;gap:10px;padding:0 14px;border-bottom:1px solid #141414;overflow-x:auto;font-size:11px;color:#888}
-.sig-chip{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border:1px solid #262626;cursor:pointer;user-select:none;color:#ccc}
-.sig-chip.off{opacity:.35;border-color:#151515}
-.swatch{width:12px;height:2px;background:#fff;display:inline-block}
+.ledger b{color:#fff;font-weight:600}
+main{display:grid;grid-template-columns:430px 1fr;min-height:0}
+main.wide-schem{grid-template-columns:560px 1fr}
+#left{display:grid;grid-template-rows:1fr 250px;border-right:1px solid #1c1c1c;min-height:0;background:#020202}
+#left.schem-focus{grid-template-rows:160px 1fr}
+#editor-wrap{display:grid;grid-template-rows:26px 1fr;min-height:0}
+.pane-bar{display:flex;align-items:center;justify-content:space-between;padding:0 10px;border-bottom:1px solid #161616;background:#050505;color:#777;font-size:10.5px;letter-spacing:.8px}
+.pane-bar button{padding:1px 6px;font-size:10px;border-color:#222}
+#deck{width:100%;height:100%;background:#020202;color:#e5e5e5;border:0;outline:0;resize:none;padding:11px 13px;font:11.5px/1.52 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;tab-size:2}
+#bottom-left{display:grid;grid-template-rows:26px 1fr;border-top:1px solid #1c1c1c;min-height:0;background:#000}
+#schem-box{width:100%;height:100%;overflow:hidden;position:relative}
+#op-box{width:100%;height:100%;overflow:auto;padding:8px 12px;font-size:11px;color:#999;display:none}
+#op-box table{width:100%;border-collapse:collapse;margin-bottom:10px}
+#op-box th{text-align:left;color:#666;font-weight:500;padding:2px 0;border-bottom:1px solid #222}
+#op-box td{padding:2px 4px 2px 0;border-bottom:1px solid #111}
+#op-box td.r{text-align:right;color:#e5e5e5}
+#right{display:grid;grid-template-rows:32px 30px 1fr;background:#000;min-height:0}
+#view-tabs{display:flex;align-items:center;gap:6px;padding:0 12px;border-bottom:1px solid #161616;background:#030303;overflow-x:auto}
+.vtab{background:transparent;border:1px solid transparent;color:#888;padding:2px 9px;font-size:11px;letter-spacing:.6px}
+.vtab:hover{color:#ddd;border-color:#262626}
+.vtab.active{color:#fff;border-color:#fff;background:#121212}
+#xy-controls{display:none;align-items:center;gap:6px;margin-left:8px;font-size:11px;color:#888}
+#signals{display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid #121212;overflow-x:auto;font-size:11px;color:#888}
+.sig-chip{display:inline-flex;align-items:center;gap:6px;padding:1px 8px;border:1px solid #282828;cursor:pointer;user-select:none;color:#d4d4d8;white-space:nowrap}
+.sig-chip.off{opacity:.32;border-color:#151515}
+.swatch{width:13px;height:2px;background:#fff;display:inline-block}
+.meas-pill{margin-left:auto;color:#a1a1aa;font-size:10.5px;white-space:nowrap}
 #stage{position:relative;min-height:0;background:#000}
 canvas{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:crosshair}
-#readout{position:absolute;top:10px;right:14px;background:rgba(0,0,0,.84);border:1px solid #222;padding:6px 10px;font-size:11px;color:#aaa;pointer-events:none;white-space:pre}
-@media (max-width:860px){main{grid-template-columns:1fr;grid-template-rows:42vh 1fr}#left{border-right:0;border-bottom:1px solid #1f1f1f}}
+#readout{position:absolute;top:10px;right:14px;background:rgba(0,0,0,.86);border:1px solid #242424;padding:7px 10px;font-size:11px;color:#bbb;pointer-events:none;white-space:pre;line-height:1.45}
+footer{display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-top:1px solid #181818;background:#020202;color:#777;font-size:10.5px;white-space:nowrap;overflow:hidden}
+@media (max-width:920px){main{grid-template-columns:1fr;grid-template-rows:46vh 1fr}#left{border-right:0;border-bottom:1px solid #1c1c1c}}
 </style>
 <div id="app">
   <header>
     <div class="brand">O<span>/</span>SPICE</div>
     <div class="sep"></div>
     <select id="preset" aria-label="Circuit preset">
-      <option value="bridge">Full-Wave Bridge Rectifier (.tran)</option>
-      <option value="cmos">CMOS Inverter VTC (.dc)</option>
-      <option value="cmos_tran">CMOS Inverter Switching (.tran)</option>
-      <option value="rlc_ac">RLC Resonant Bandpass (.ac Bode)</option>
-      <option value="bjt_ce">Common-Emitter BJT Amplifier (.tran)</option>
-      <option value="clipper">Asymmetric Diode Clipper (.tran)</option>
+      <option value="bridge_zener">01 · Bridge Rectifier + Zener Regulator (.tran)</option>
+      <option value="mos_curves">02 · NMOS Output Curve Tracer Family (.dc 2D)</option>
+      <option value="cmos_vtc">03 · CMOS Inverter VTC &amp; Gain (.dc)</option>
+      <option value="ring_osc">04 · 3-Stage CMOS Ring Oscillator (.tran + .ic)</option>
+      <option value="bjt_amp">05 · Common-Emitter BJT Audio Amp (.tran + FFT)</option>
+      <option value="opamp_subckt">06 · Two-Stage CMOS Op-Amp Subcircuit (.ac Bode)</option>
+      <option value="colpitts">07 · Colpitts LC Tank Oscillator (.tran + X-Y)</option>
+      <option value="transformer">08 · Coupled Transformer Step-Up Pulse (.tran K)</option>
+      <option value="rlc_band">09 · RLC Resonant Bandpass (.ac + Noise/Sens)</option>
+      <option value="jfet_amp">10 · JFET Common-Source Preamp (.tran)</option>
     </select>
-    <button id="runBtn" class="primary">RUN</button>
-    <div class="sep"></div>
-    <button id="mcBtn" title="Run 2,048 parallel tolerance-varied circuits compiled from sel/ensemble.sel to WebGPU WGSL">WEBGPU ENSEMBLE (2048x .sel)</button>
-    <select id="mcPreset" style="display:none" aria-label="WebGPU Monte Carlo ensemble">
-      <option value="rectifier-mc">rectifier-mc (14% tolerance)</option>
-      <option value="resonator-mc">resonator-mc (18% high-Q)</option>
-      <option value="clipper-mc">clipper-mc (16% overdrive)</option>
-    </select>
-    <div class="ledger" id="ledger">SEL symbolic Jacobians · KCL residual: <b>—</b></div>
+    <button id="runBtn" class="primary" title="Simulate deck (Cmd/Ctrl + Enter)">RUN</button>
+    <button id="fitBtn" title="Reset zoom &amp; cursors">FIT</button>
+    <button id="shareBtn" title="Copy shareable #deck= URL">SHARE</button>
+    <button id="csvBtn" title="Download traces as CSV">CSV</button>
+    <div class="ledger" id="ledger">sel/devices.sel · max |KCL|: <b>—</b></div>
   </header>
-  <main>
+
+  <main id="mainGrid">
     <section id="left">
-      <textarea id="deck" spellcheck="false" aria-label="SPICE netlist"></textarea>
-      <div id="opbox"></div>
+      <div id="editor-wrap">
+        <div class="pane-bar">
+          <span>SPICE NETLIST (.OP .DC .AC .TRAN .NOISE .SENS .SUBCKT)</span>
+          <span>⌘↵ RUN</span>
+        </div>
+        <textarea id="deck" spellcheck="false" aria-label="SPICE netlist"></textarea>
+      </div>
+      <div id="bottom-left">
+        <div class="pane-bar">
+          <div style="display:flex;gap:4px">
+            <button id="tabSchem" class="active">SCHEMATIC</button>
+            <button id="tabOp">DC .OP &amp; DEVICES</button>
+          </div>
+          <button id="expandSchemBtn" title="Toggle large schematic pane">EXPAND</button>
+        </div>
+        <div id="schem-box"></div>
+        <div id="op-box"></div>
+      </div>
     </section>
+
     <section id="right">
+      <div id="view-tabs">
+        <button class="vtab active" data-view="wave">WAVE / BODE</button>
+        <button class="vtab" data-view="fft">FFT SPECTRUM</button>
+        <button class="vtab" data-view="xy">X–Y PHASE</button>
+        <button class="vtab" data-view="sens">NOISE &amp; SENS</button>
+        <button class="vtab" data-view="mc">WEBGPU 2048x (.sel)</button>
+        <select id="mcPreset" style="display:none;margin-left:6px" aria-label="WebGPU ensemble preset">
+          <option value="rectifier-mc">rectifier-mc (14% tol)</option>
+          <option value="resonator-mc">resonator-mc (18% high-Q)</option>
+          <option value="clipper-mc">clipper-mc (16% overdrive)</option>
+        </select>
+        <div id="xy-controls">
+          X:<select id="xyX"></select>
+          Y:<select id="xyY"></select>
+        </div>
+        <span class="meas-pill" id="measPill"></span>
+      </div>
       <div id="signals"></div>
       <div id="stage">
         <canvas id="plot"></canvas>
@@ -70,27 +120,45 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:cro
       </div>
     </section>
   </main>
+
+  <footer>
+    <span id="statusHint">Click plot: Cursor A · Shift+Click: Cursor B (Δt, 1/Δt, ΔV) · Wheel: Zoom X · Drag: Pan · Click schematic node to probe</span>
+    <span>ospice · Selection Calculus symbolic Jacobians</span>
+  </footer>
 </div>
+
 <script type="module">
-import {simulate} from './spice.mjs';
+import {simulate, computeFFT} from './spice.mjs';
+import {renderSchematic} from './schematic.mjs';
 import {openDevice, openRun} from './solver.mjs';
 
 const PRESETS = {
-  bridge: `* Full-Wave Shockley Diode Bridge Rectifier + RC Ripple Filter
-Vin ac_p ac_n SIN(0 6.0 120)
-Rsrc ac_p n1 12
+  bridge_zener: `* Full-Wave Diode Bridge + 5.1V Zener Shunt Regulator
+Vin ac_p ac_n SIN(0 9.5 120)
+Rsrc ac_p n1 10
 Rgnd ac_n 0 0.01
-D1 n1 out DMOD
-D2 0 ac_n DMOD
-D3 ac_n out DMOD
-D4 0 n1 DMOD
-Cfilt out 0 22u
-Rload out 0 1.2k
-.model DMOD D(IS=1e-14 N=1.05 CJO=12p VJ=0.7)
+D1 n1 rect DRECT
+D2 0 ac_n DRECT
+D3 ac_n rect DRECT
+D4 0 n1 DRECT
+Cfilt rect 0 33u
+Rreg rect out 180
+Dz 0 out DZ5V1
+Rload out 0 1.5k
+.model DRECT D(IS=1e-14 N=1.05 CJO=12p)
+.model DZ5V1 D(IS=1e-14 N=1.02 BV=5.1 IBV=2m)
 .tran 80u 25m
 .end`,
 
-  cmos: `* Shichman-Hodges Level-1 CMOS Inverter DC Voltage Transfer Curve
+  mos_curves: `* NMOS I_D vs V_DS Curve Tracer Family (2D Nested .DC Sweep)
+Vds drain 0 DC 3.0
+Vgs gate 0 DC 2.5
+Mn drain gate 0 0 NMOS1 W=20u L=1u
+.model NMOS1 NMOS(VTO=0.7 KP=160u LAMBDA=0.04)
+.dc Vds 0 4.0 0.08 Vgs 1.1 2.7 0.4
+.end`,
+
+  cmos_vtc: `* Shichman-Hodges CMOS Inverter DC Voltage Transfer Curve
 Vdd vdd 0 DC 3.3
 Vin in 0 DC 1.65
 Mp out in vdd vdd PMOS1 W=24u L=1u
@@ -100,76 +168,149 @@ Mn out in 0 0 NMOS1 W=12u L=1u
 .dc Vin 0 3.3 0.02
 .end`,
 
-  cmos_tran: `* CMOS Inverter Capacitive Load Switching Transient
+  ring_osc: `* 3-Stage CMOS Subcircuit Ring Oscillator (Self-Starting via .IC)
+.subckt INV in out vdd
+Mp out in vdd vdd PM W=20u L=1u
+Mn out in 0 0 NM W=10u L=1u
+.ends
 Vdd vdd 0 DC 3.3
-Vin in 0 PULSE(0 3.3 0.4n 0.25n 0.25n 2.2n 5n)
-Mp out in vdd vdd PMOS1 W=24u L=1u
-Mn out in 0 0 NMOS1 W=12u L=1u
-Cload out 0 45f
-.model NMOS1 NMOS(VTO=0.65 KP=180u LAMBDA=0.02)
-.model PMOS1 PMOS(VTO=-0.65 KP=90u LAMBDA=0.025)
-.tran 0.04n 10n
+X1 n1 n2 vdd INV
+X2 n2 n3 vdd INV
+X3 n3 n1 vdd INV
+C1 n1 0 35f
+C2 n2 0 35f
+C3 n3 0 35f
+.model NM NMOS(VTO=0.6 KP=190u LAMBDA=0.02 CGS=12f CGD=6f)
+.model PM PMOS(VTO=-0.6 KP=95u LAMBDA=0.02 CGS=16f CGD=8f)
+.ic V(n1)=0.2 V(n2)=3.1
+.tran 0.03n 8n
 .end`,
 
-  rlc_ac: `* Series-Resonant RLC Bandpass Filter (.ac Bode Magnitude & Phase)
+  bjt_amp: `* Ebers-Moll 2N3904 Common-Emitter Audio Amplifier (Check FFT Tab!)
+Vcc vcc 0 DC 12
+Vin in 0 SIN(0 0.035 2k)
+Rs in nb_in 600
+Cin nb_in base 4.7u
+R1 vcc base 47k
+R2 base 0 10k
+Rc vcc out 3.9k
+Re emit 0 1k
+Ce emit 0 47u
+Q1 out base emit Q2N3904
+.model Q2N3904 NPN(IS=6.734f BF=220 BR=4 VAF=74 CJE=4.5p CJC=3.5p TF=0.3n)
+.tran 6u 2.0m
+.end`,
+
+  opamp_subckt: `* Miller-Compensated Macro Op-Amp Inverting Active Low-Pass (.AC Bode)
+.subckt OPAMP inp inn out
+Rin inp inn 2meg
+Gm 0 n1 inp inn 4m
+R1 n1 0 150k
+Cc n1 out 30p
+Ebuf out_i 0 n1 0 1
+Rout out_i out 50
+.ends
 Vin in 0 DC 0 AC 1 0
+Rg in inv 10k
+Rf inv out 100k
+Cf inv out 15p
+Xop 0 inv out OPAMP
+Rload out 0 10k
+.ac dec 45 10 10meg
+.end`,
+
+  colpitts: `* Colpitts LC RF Tank Oscillator (Switch to X-Y Phase Tab for Limit Cycle!)
+Vcc vcc 0 DC 9
+R1 vcc base 27k
+R2 base 0 10k
+Re emit 0 680
+Rc vcc tank 1.2k
+Ltank vcc tank 15u
+C1 tank emit 2.2n
+C2 emit 0 2.2n
+Q1 tank base emit QRF
+.model QRF NPN(IS=1e-15 BF=180 VAF=80 CJE=3p CJC=2p TF=0.2n)
+.ic V(tank)=9.6 V(emit)=1.9
+.tran 0.04u 14u
+.end`,
+
+  transformer: `* Coupled Step-Up Transformer Pulse Drive (Mutual Inductance K=0.985)
+Vin in 0 PULSE(0 5 0.2u 0.08u 0.08u 2u 5u)
+Rpri in pri 4
+L1 pri 0 120u
+L2 sec 0 1.08m
+K1 L1 L2 0.985
+Drect sec out DFAST
+Csnub sec 0 120p
+Cout out 0 47n
+Rload out 0 2.2k
+.model DFAST D(IS=5e-14 N=1.06 CJO=5p TT=4n)
+.tran 0.05u 15u
+.end`,
+
+  rlc_band: `* Series-Resonant RLC Bandpass Filter (.AC Bode + Adjoint Noise & Sensitivity)
+Vin in 0 DC 1.0 AC 1 0
 L1 in mid 2.5m
 C1 mid out 1.013u
 Rload out 0 45
 .ac dec 60 100 100k
 .end`,
 
-  bjt_ce: `* Ebers-Moll NPN Common-Emitter Voltage Amplifier
-Vcc vcc 0 DC 12
-Vin in 0 SIN(0 0.025 2k)
-Rs in nb_in 600
-Cin nb_in base 4.7u
-R1 vcc base 47k
-R2 base 0 10k
-Rc vcc col 3.9k
-Re emit 0 1k
-Ce emit 0 47u
-Q1 col base emit Q2N3904
-.model Q2N3904 NPN(IS=6.734f BF=220 BR=4 VAF=74)
-.tran 8u 1.5m
-.end`,
-
-  clipper: `* Asymmetric Dual-Rail Shockley Diode Soft Clipper
-Vin in 0 SIN(0 3.2 1k)
-Rin in out 1.5k
-Dpos out vbias D1N4148
-Dneg 0 out D1N4148
-Vbias vbias 0 DC 0.9
-Cload out 0 15n
-.model D1N4148 D(IS=2.52n N=1.752 CJO=4p TT=11n)
-.tran 12u 2.5m
+  jfet_amp: `* N-Channel JFET Self-Biased Common-Source Preamp
+Vdd vdd 0 DC 18
+Vin in 0 SIN(0 0.15 1.5k)
+Cin in gate 1u
+Rg gate 0 1meg
+Rd vdd out 3.3k
+Rs src 0 680
+Cs src 0 22u
+J1 out gate src J2N5457
+.model J2N5457 NJF(VTO=-1.8 BETA=1.1m LAMBDA=0.015)
+.tran 10u 2.5m
 .end`,
 };
 
 const LINE_STYLES = [
   {color: '#ffffff', dash: []},
   {color: '#9ca3af', dash: []},
-  {color: '#d4d4d8', dash: [6, 4]},
+  {color: '#e4e4e7', dash: [6, 4]},
   {color: '#71717a', dash: [2, 3]},
   {color: '#a1a1aa', dash: [10, 4, 2, 4]},
+  {color: '#52525b', dash: []},
 ];
 
 const deckEl = document.querySelector('#deck');
 const presetEl = document.querySelector('#preset');
 const runBtn = document.querySelector('#runBtn');
-const mcBtn = document.querySelector('#mcBtn');
-const mcPresetEl = document.querySelector('#mcPreset');
+const fitBtn = document.querySelector('#fitBtn');
+const shareBtn = document.querySelector('#shareBtn');
+const csvBtn = document.querySelector('#csvBtn');
 const ledgerEl = document.querySelector('#ledger');
-const opBoxEl = document.querySelector('#opbox');
+const schemBox = document.querySelector('#schem-box');
+const opBox = document.querySelector('#op-box');
+const tabSchem = document.querySelector('#tabSchem');
+const tabOp = document.querySelector('#tabOp');
+const expandSchemBtn = document.querySelector('#expandSchemBtn');
+const leftEl = document.querySelector('#left');
+const mainGrid = document.querySelector('#mainGrid');
 const signalsEl = document.querySelector('#signals');
+const measPill = document.querySelector('#measPill');
 const canvas = document.querySelector('#plot');
 const readoutEl = document.querySelector('#readout');
+const statusHint = document.querySelector('#statusHint');
+const mcPresetEl = document.querySelector('#mcPreset');
+const xyControls = document.querySelector('#xy-controls');
+const xyX = document.querySelector('#xyX');
+const xyY = document.querySelector('#xyY');
 const ctx2d = canvas.getContext('2d');
 
 let currentRes = null;
+let viewMode = 'wave'; // 'wave' | 'fft' | 'xy' | 'sens' | 'mc'
 let hiddenSigs = new Set();
 let hoverX = null;
-let mcActive = false;
+let cursorA = null, cursorB = null; // normalized [0, 1] x fraction
+let zoomRange = [0, 1];             // normalized [0, 1] window on x-axis
+let dragPan = null;
 let mcAnim = 0;
 
 function fmtEng(v, unit = '') {
@@ -177,35 +318,116 @@ function fmtEng(v, unit = '') {
   const a = Math.abs(v);
   if (a === 0 || a < 1e-18) return '0' + (unit ? ' ' + unit : '');
   const tiers = [[1e9,'G'],[1e6,'M'],[1e3,'k'],[1,''],[1e-3,'m'],[1e-6,'u'],[1e-9,'n'],[1e-12,'p'],[1e-15,'f']];
-  for (const [s, p] of tiers) {
-    if (a >= s * 0.999) return (v / s).toFixed(a / s >= 100 ? 1 : a / s >= 10 ? 2 : 3) + p + unit;
-  }
+  for (const [s, p] of tiers) if (a >= s * 0.999) return (v / s).toFixed(a / s >= 100 ? 1 : a / s >= 10 ? 2 : 3) + p + unit;
   return v.toExponential(2) + (unit ? ' ' + unit : '');
 }
 
-function renderOpTable(op) {
-  if (!op) { opBoxEl.innerHTML = ''; return; }
-  const rows = Object.entries(op).map(([k, v]) => {
-    const unit = k.startsWith('i(') ? 'A' : 'V';
-    return `<tr><td>${k}</td><td>${fmtEng(v, unit)}</td></tr>`;
+function renderOpAndDevices() {
+  const op = currentRes?.op;
+  if (!op) { opBox.innerHTML = ''; return; }
+  const nodeRows = Object.entries(op.values).map(([k, v]) => `<tr><td>${k}</td><td class="r">${fmtEng(v, k.startsWith('i(') ? 'A' : 'V')}</td></tr>`).join('');
+  const devRows = Object.entries(op.devices || {}).map(([name, d]) => {
+    const extra = d.gm !== undefined ? `gm=${fmtEng(d.gm, 'S')}` : d.gd !== undefined ? `gd=${fmtEng(d.gd, 'S')}` : '';
+    return `<tr><td>${name.toUpperCase()} (${d.kind})</td><td class="r">${fmtEng(d.i ?? 0, 'A')}</td><td class="r">${fmtEng(Math.abs(d.p ?? 0), 'W')}</td><td class="r" style="color:#888">${extra}</td></tr>`;
   }).join('');
-  opBoxEl.innerHTML = `<div style="color:#666;margin-bottom:4px;letter-spacing:1px">DC OPERATING POINT (.OP)</div><table>${rows}</table>`;
+  opBox.innerHTML = `
+    <div style="color:#666;margin-bottom:4px;letter-spacing:.8px">NODES &amp; BRANCHES</div>
+    <table>${nodeRows}</table>
+    <div style="color:#666;margin:8px 0 4px;letter-spacing:.8px">DEVICE OPERATING POINT &amp; POWER</div>
+    <table><tr><th>DEV</th><th style="text-align:right">I</th><th style="text-align:right">P</th><th style="text-align:right">SMALL-SIG</th></tr>${devRows}</table>`;
 }
 
-function renderSignalChips(names) {
+function refreshSchematic() {
+  if (!currentRes) return;
+  renderSchematic(
+    schemBox,
+    currentRes.deck,
+    currentRes.op,
+    hiddenSigs,
+    sigKey => {
+      if (hiddenSigs.has(sigKey)) hiddenSigs.delete(sigKey); else hiddenSigs.add(sigKey);
+      renderSignalChips();
+      refreshSchematic();
+      drawCurrentView();
+    },
+    msg => {
+      statusHint.textContent = msg || 'Click plot: Cursor A · Shift+Click: Cursor B (Δt, 1/Δt, ΔV) · Wheel: Zoom X · Drag: Pan · Click schematic node to probe';
+    },
+  );
+}
+
+function activeTraceList(p) {
+  if (!p) return [];
+  if (p.kind === 'ac') return Object.keys(p.magDb);
+  if (p.kind === 'dc2') {
+    // For 2D curve tracer, default to showing branch currents |i(vds)| if drain/vdd swept!
+    const iKeys = Object.keys(p.traces).filter(k => k.startsWith('i('));
+    const vKeys = Object.keys(p.traces).filter(k => k.startsWith('v('));
+    return iKeys.length ? [...iKeys, ...vKeys] : vKeys;
+  }
+  if (p.traces) return Object.keys(p.traces).filter(k => k.startsWith('v('));
+  return [];
+}
+
+function renderSignalChips() {
   signalsEl.innerHTML = '';
+  if (viewMode === 'mc') {
+    signalsEl.innerHTML = '<span style="color:#aaa">WebGPU WGSL compiled by sel2metal from sel/devices.sel + sel/ensemble.sel · 2,048 parallel nonlinear circuits · white = v2(t) output density, grey = v1(t) tank</span>';
+    return;
+  }
+  if (viewMode === 'sens') {
+    const sn = currentRes?.sens || currentRes?.autoSens;
+    signalsEl.innerHTML = `<span style="color:#aaa">Adjoint MNA Transpose Solve (Jᵀ λ = e_out) on node <b>v(${sn?.outNode || 'out'})</b> · Top: Thermal + Shot Noise Density · Bottom: Normalized Component Sensitivity p·∂V/∂p</span>`;
+    return;
+  }
+  const names = activeTraceList(currentRes?.primary);
   names.forEach((name, idx) => {
     const st = LINE_STYLES[idx % LINE_STYLES.length];
     const chip = document.createElement('div');
     chip.className = 'sig-chip' + (hiddenSigs.has(name) ? ' off' : '');
-    chip.innerHTML = `<span class="swatch" style="background:${st.color};border-top:${st.dash.length ? '1px dashed ' + st.color : '0'}"></span>${name}`;
+    chip.innerHTML = `<span class="swatch" style="background:${st.color}"></span>${name}`;
     chip.onclick = () => {
       if (hiddenSigs.has(name)) hiddenSigs.delete(name); else hiddenSigs.add(name);
       chip.classList.toggle('off');
-      drawDeckPlot();
+      refreshSchematic();
+      drawCurrentView();
     };
     signalsEl.appendChild(chip);
   });
+}
+
+function updateMeasurements() {
+  measPill.textContent = '';
+  if (!currentRes || viewMode === 'mc') return;
+  const p = currentRes.primary;
+  if (p.kind === 'tran') {
+    const names = Object.keys(p.traces).filter(n => n.startsWith('v(') && !hiddenSigs.has(n));
+    const target = names.includes('v(out)') ? 'v(out)' : names[names.length - 1];
+    if (!target) return;
+    const arr = p.traces[target];
+    let mn = Infinity, mx = -Infinity, sq = 0;
+    const start = Math.floor(arr.length * 0.2);
+    for (let i = start; i < arr.length; i++) { mn = Math.min(mn, arr[i]); mx = Math.max(mx, arr[i]); sq += arr[i] * arr[i]; }
+    const rms = Math.sqrt(sq / Math.max(1, arr.length - start));
+    const fft = computeFFT(p.time, arr);
+    measPill.textContent = `${target}: Vpp=${fmtEng(mx - mn, 'V')} · Vrms=${fmtEng(rms, 'V')}${fft.f0 > 0 ? ` · f0=${fmtEng(fft.f0, 'Hz')} · THD=${fft.thdPct.toFixed(2)}%` : ''}`;
+  } else if (p.kind === 'ac') {
+    const target = 'v(out)' in p.magDb ? 'v(out)' : Object.keys(p.magDb)[0];
+    if (!target) return;
+    const db = p.magDb[target], ph = p.phaseDeg[target], fr = p.freq;
+    let peak = -Infinity, kPeak = 0, ugf = null, pm = null;
+    for (let i = 0; i < db.length; i++) {
+      if (db[i] > peak) { peak = db[i]; kPeak = i; }
+      if (i > 0 && ((db[i - 1] >= 0 && db[i] < 0) || (db[i - 1] <= 0 && db[i] > 0))) {
+        ugf = fr[i]; pm = 180 + ph[i];
+      }
+    }
+    let f3L = null, f3H = null;
+    for (let i = kPeak; i >= 0; i--) if (db[i] <= peak - 3) { f3L = fr[i]; break; }
+    for (let i = kPeak; i < db.length; i++) if (db[i] <= peak - 3) { f3H = fr[i]; break; }
+    const bwStr = f3L && f3H ? `BW=${fmtEng(f3H - f3L, 'Hz')}` : f3H ? `f-3dB=${fmtEng(f3H, 'Hz')}` : '';
+    measPill.textContent = `${target}: Peak=${peak.toFixed(2)} dB @ ${fmtEng(fr[kPeak], 'Hz')}${bwStr ? ' · ' + bwStr : ''}${ugf ? ` · UGF=${fmtEng(ugf, 'Hz')} (PM=${pm.toFixed(1)}°)` : ''}`;
+  }
 }
 
 function resizeCanvas() {
@@ -216,16 +438,16 @@ function resizeCanvas() {
   return {w, h, dpr};
 }
 
-function drawGrid(g, pad, pw, ph, xMin, xMax, yMin, yMax, xUnit, yUnit, logX = false) {
+function drawGrid(g, pad, pw, ph, xMin, xMax, yMin, yMax, xUnit, yUnit, logX = false, logY = false) {
   g.strokeStyle = '#141414';
   g.lineWidth = 1;
   g.fillStyle = '#666';
-  g.font = `${11 * (window.devicePixelRatio || 1)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-  const ny = 6;
+  g.font = `${10.5 * (window.devicePixelRatio || 1)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+  const ny = 5;
   for (let i = 0; i <= ny; i++) {
-    const y = pad.t + (i / ny) * ph;
+    const frac = i / ny, y = pad.t + frac * ph;
     g.beginPath(); g.moveTo(pad.l, y); g.lineTo(pad.l + pw, y); g.stroke();
-    const val = yMax - (i / ny) * (yMax - yMin);
+    const val = logY ? Math.pow(10, Math.log10(yMax) - frac * Math.log10(yMax / yMin)) : yMax - frac * (yMax - yMin);
     g.textAlign = 'right'; g.textBaseline = 'middle';
     g.fillText(yUnit === 'dB' ? val.toFixed(1) + ' dB' : yUnit === 'deg' ? val.toFixed(0) + '°' : fmtEng(val, yUnit), pad.l - 8, y);
   }
@@ -235,52 +457,174 @@ function drawGrid(g, pad, pw, ph, xMin, xMax, yMin, yMax, xUnit, yUnit, logX = f
     g.beginPath(); g.moveTo(x, pad.t); g.lineTo(x, pad.t + ph); g.stroke();
     const val = logX ? Math.pow(10, Math.log10(xMin) + frac * Math.log10(xMax / xMin)) : xMin + frac * (xMax - xMin);
     g.textAlign = 'center'; g.textBaseline = 'top';
-    g.fillText(fmtEng(val, xUnit), x, pad.t + ph + 8);
+    g.fillText(fmtEng(val, xUnit), x, pad.t + ph + 7);
   }
-  if (yMin < 0 && yMax > 0) {
+  if (!logY && yMin < 0 && yMax > 0) {
     const y0 = pad.t + ((yMax - 0) / (yMax - yMin)) * ph;
-    g.strokeStyle = '#282828';
+    g.strokeStyle = '#262626';
     g.beginPath(); g.moveTo(pad.l, y0); g.lineTo(pad.l + pw, y0); g.stroke();
   }
 }
 
-function drawDeckPlot() {
-  if (mcActive || !currentRes) return;
+function drawCursors(g, pad, pw, h, dpr, xAtFrac, valAtFrac, xUnit, yUnit) {
+  const lines = [];
+  for (const [label, cFrac, dash] of [['A', cursorA, []], ['B', cursorB, [4 * dpr, 3 * dpr]]]) {
+    if (cFrac === null) continue;
+    if (cFrac >= zoomRange[0] && cFrac <= zoomRange[1]) {
+      const local = (cFrac - zoomRange[0]) / (zoomRange[1] - zoomRange[0]);
+      const cx = pad.l + local * pw;
+      g.strokeStyle = label === 'A' ? 'rgba(255,255,255,0.65)' : 'rgba(180,180,180,0.55)';
+      g.lineWidth = 1.1 * dpr; g.setLineDash(dash);
+      g.beginPath(); g.moveTo(cx, pad.t); g.lineTo(cx, h - pad.b); g.stroke();
+      g.setLineDash([]);
+      g.fillStyle = '#fff'; g.textAlign = 'left'; g.textBaseline = 'top';
+      g.fillText(label, cx + 4 * dpr, pad.t + 2 * dpr);
+    }
+    lines.push(`${label}: x=${fmtEng(xAtFrac(cFrac), xUnit)}  y=${fmtEng(valAtFrac(cFrac), yUnit)}`);
+  }
+  if (cursorA !== null && cursorB !== null) {
+    const dx = xAtFrac(cursorB) - xAtFrac(cursorA), dy = valAtFrac(cursorB) - valAtFrac(cursorA);
+    lines.push(`Δx=${fmtEng(dx, xUnit)}${xUnit === 's' && Math.abs(dx) > 1e-15 ? ` (${fmtEng(1 / Math.abs(dx), 'Hz')})` : ''}  Δy=${fmtEng(dy, yUnit)}`);
+  }
+  return lines;
+}
+
+function drawCurrentView() {
+  if (viewMode === 'mc' || !currentRes) return;
   const {w, h, dpr} = resizeCanvas();
   const g = ctx2d;
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.fillStyle = '#000';
   g.fillRect(0, 0, w, h);
 
+  const pad = {l: 80 * dpr, r: 24 * dpr, t: 20 * dpr, b: 32 * dpr};
+  const pw = Math.max(10, w - pad.l - pad.r), ph = Math.max(10, h - pad.t - pad.b);
   const p = currentRes.primary;
-  if (p.kind === 'op') {
-    readoutEl.textContent = `OP converged in ${p.iterations} Newton steps\nmax |KCL| = ${p.worstKcl.toExponential(2)} A`;
+
+  // ---- View 1: FFT Harmonic Spectrum ----
+  if (viewMode === 'fft') {
+    if (p.kind !== 'tran') {
+      readoutEl.textContent = 'FFT requires a .tran analysis.\nSelect a .tran preset or add .tran to the deck.';
+      return;
+    }
+    const names = Object.keys(p.traces).filter(n => n.startsWith('v(') && !hiddenSigs.has(n));
+    if (!names.length) return;
+    const ffts = names.map(n => ({name: n, ...computeFFT(p.time, p.traces[n])}));
+    const freq = ffts[0].freq;
+    const fMax = freq[Math.min(freq.length - 1, Math.max(32, Math.floor(freq.length * 0.45)))];
+    const dbMin = -110, dbMax = 20;
+    drawGrid(g, pad, pw, ph, 0, fMax, dbMin, dbMax, 'Hz', 'dB');
+    ffts.forEach((f, idx) => {
+      const st = LINE_STYLES[idx % LINE_STYLES.length];
+      g.strokeStyle = st.color; g.lineWidth = 1.5 * dpr; g.setLineDash(st.dash.map(d => d * dpr));
+      g.beginPath();
+      for (let k = 0; k < f.freq.length && f.freq[k] <= fMax; k++) {
+        const x = pad.l + (f.freq[k] / fMax) * pw;
+        const y = pad.t + ((dbMax - Math.max(dbMin, Math.min(dbMax, f.magDb[k]))) / (dbMax - dbMin)) * ph;
+        if (k === 0) g.moveTo(x, y); else g.lineTo(x, y);
+      }
+      g.stroke();
+    });
+    g.setLineDash([]);
+    readoutEl.textContent = ffts.map(f => `${f.name}: f0=${fmtEng(f.f0, 'Hz')} (${fmtEng(f.fundV, 'V')}) · THD=${f.thdPct.toFixed(2)}%`).join('\n');
     return;
   }
 
-  const pad = {l: 78 * dpr, r: 24 * dpr, t: 22 * dpr, b: 34 * dpr};
-  const pw = Math.max(10, w - pad.l - pad.r);
+  // ---- View 2: X-Y Lissajous / Phase Portrait ----
+  if (viewMode === 'xy') {
+    if (!p.traces) { readoutEl.textContent = 'X–Y mode requires .tran or .dc traces.'; return; }
+    const kx = xyX.value, ky = xyY.value;
+    const ax = p.traces[kx], ay = p.traces[ky];
+    if (!ax || !ay) return;
+    let xMin = Infinity, xMax = -Infinity, yMin = Infinity, yMax = -Infinity;
+    const start = p.kind === 'tran' ? Math.floor(ax.length * 0.12) : 0;
+    for (let i = start; i < ax.length; i++) {
+      xMin = Math.min(xMin, ax[i]); xMax = Math.max(xMax, ax[i]);
+      yMin = Math.min(yMin, ay[i]); yMax = Math.max(yMax, ay[i]);
+    }
+    const mx = 0.08 * (xMax - xMin || 1), my = 0.08 * (yMax - yMin || 1);
+    xMin -= mx; xMax += mx; yMin -= my; yMax += my;
+    drawGrid(g, pad, pw, ph, xMin, xMax, yMin, yMax, 'V', 'V');
+    g.strokeStyle = '#fff'; g.lineWidth = 1.6 * dpr;
+    g.beginPath();
+    for (let i = start; i < ax.length; i++) {
+      const x = pad.l + ((ax[i] - xMin) / (xMax - xMin)) * pw;
+      const y = pad.t + ((yMax - ay[i]) / (yMax - yMin)) * ph;
+      if (i === start) g.moveTo(x, y); else g.lineTo(x, y);
+    }
+    g.stroke();
+    readoutEl.textContent = `Phase Portrait\nX = ${kx}\nY = ${ky}`;
+    return;
+  }
 
+  // ---- View 3: Adjoint Small-Signal Noise & Symbolic Sensitivity ----
+  if (viewMode === 'sens') {
+    const nz = currentRes.noise || currentRes.autoNoise;
+    const sn = currentRes.sens || currentRes.autoSens;
+    const gap = 30 * dpr, phHalf = Math.max(10, (h - pad.t - pad.b - gap) / 2);
+    if (nz && nz.freq.length > 1) {
+      let nMin = Infinity, nMax = -Infinity;
+      for (const v of nz.onoise) if (v > 0) { nMin = Math.min(nMin, v); nMax = Math.max(nMax, v); }
+      if (!Number.isFinite(nMin)) { nMin = 1e-10; nMax = 1e-7; }
+      nMin *= 0.5; nMax *= 2.0;
+      const f0 = nz.freq[0], f1 = nz.freq[nz.freq.length - 1];
+      drawGrid(g, pad, pw, phHalf, f0, f1, nMin, nMax, 'Hz', 'V/√Hz', true, true);
+      g.strokeStyle = '#fff'; g.lineWidth = 1.7 * dpr;
+      g.beginPath();
+      for (let k = 0; k < nz.freq.length; k++) {
+        const x = pad.l + (Math.log10(nz.freq[k] / f0) / Math.log10(f1 / f0)) * pw;
+        const y = pad.t + (Math.log10(nMax / Math.max(nMin, nz.onoise[k])) / Math.log10(nMax / nMin)) * phHalf;
+        if (k === 0) g.moveTo(x, y); else g.lineTo(x, y);
+      }
+      g.stroke();
+    }
+    if (sn && sn.items.length) {
+      const topY = pad.t + phHalf + gap;
+      const items = [...sn.items].sort((a, b) => Math.abs(b.norm) - Math.abs(a.norm)).slice(0, 7);
+      const maxAbs = Math.max(1e-12, ...items.map(it => Math.abs(it.norm)));
+      const rowH = Math.min(24 * dpr, phHalf / items.length);
+      const midX = pad.l + pw * 0.5;
+      g.strokeStyle = '#2a2a2a'; g.beginPath(); g.moveTo(midX, topY); g.lineTo(midX, topY + items.length * rowH); g.stroke();
+      g.font = `${10.5 * dpr}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      items.forEach((it, i) => {
+        const y = topY + i * rowH + rowH * 0.5;
+        const bw = (it.norm / maxAbs) * (pw * 0.44);
+        g.fillStyle = it.norm >= 0 ? '#e5e5e5' : '#71717a';
+        g.fillRect(bw >= 0 ? midX : midX + bw, y - rowH * 0.3, Math.abs(bw), rowH * 0.6);
+        g.fillStyle = '#aaa'; g.textAlign = 'right'; g.textBaseline = 'middle';
+        g.fillText(`${it.element.toUpperCase()}.${it.param}`, pad.l - 8, y);
+        g.fillStyle = '#fff'; g.textAlign = bw >= 0 ? 'left' : 'right';
+        g.fillText((it.norm >= 0 ? '+' : '') + fmtEng(it.norm, 'V'), midX + bw + (bw >= 0 ? 6 * dpr : -6 * dpr), y);
+      });
+    }
+    readoutEl.textContent = `Node v(${nz?.outNode || sn?.outNode || 'out'})\nIntegrated RMS Noise = ${fmtEng(nz?.integratedRmsV ?? 0, 'Vrms')}\nDC V(out) = ${fmtEng(sn?.vOut ?? 0, 'V')}`;
+    return;
+  }
+
+  // ---- View 4: Primary WAVE / BODE / 2D CURVE TRACER ----
   if (p.kind === 'ac') {
     const gap = 26 * dpr, phHalf = Math.max(10, (h - pad.t - pad.b - gap) / 2);
     const names = Object.keys(p.magDb).filter(n => !hiddenSigs.has(n));
-    const f0 = p.freq[0], f1 = p.freq[p.freq.length - 1];
-    let dbMin = Infinity, dbMax = -Infinity, phMin = -180, phMax = 180;
-    for (const n of names) {
-      for (const v of p.magDb[n]) { dbMin = Math.min(dbMin, v); dbMax = Math.max(dbMax, v); }
-    }
+    const fAll0 = p.freq[0], fAll1 = p.freq[p.freq.length - 1];
+    const logSpan = Math.log10(fAll1 / fAll0);
+    const f0 = Math.pow(10, Math.log10(fAll0) + zoomRange[0] * logSpan);
+    const f1 = Math.pow(10, Math.log10(fAll0) + zoomRange[1] * logSpan);
+    let dbMin = Infinity, dbMax = -Infinity;
+    for (const n of names) for (const v of p.magDb[n]) { dbMin = Math.min(dbMin, v); dbMax = Math.max(dbMax, v); }
     if (!Number.isFinite(dbMin)) { dbMin = -60; dbMax = 6; }
-    if (dbMax - dbMin < 6) { dbMax += 3; dbMin -= 3; } else { const m = 0.08 * (dbMax - dbMin); dbMax += m; dbMin -= m; }
+    const m = Math.max(3, 0.08 * (dbMax - dbMin)); dbMin -= m; dbMax += m;
 
     drawGrid(g, pad, pw, phHalf, f0, f1, dbMin, dbMax, 'Hz', 'dB', true);
     const pad2 = {l: pad.l, r: pad.r, t: pad.t + phHalf + gap, b: pad.b};
-    drawGrid(g, pad2, pw, phHalf, f0, f1, phMin, phMax, 'Hz', 'deg', true);
+    drawGrid(g, pad2, pw, phHalf, f0, f1, -180, 180, 'Hz', 'deg', true);
 
+    g.save();
+    g.beginPath(); g.rect(pad.l, pad.t, pw, h - pad.t - pad.b); g.clip();
     const xOf = f => pad.l + (Math.log10(f / f0) / Math.log10(f1 / f0)) * pw;
     Object.keys(p.magDb).forEach((name, idx) => {
       if (hiddenSigs.has(name)) return;
       const st = LINE_STYLES[idx % LINE_STYLES.length];
-      g.strokeStyle = st.color; g.lineWidth = 1.6 * dpr; g.setLineDash(st.dash.map(d => d * dpr));
+      g.strokeStyle = st.color; g.lineWidth = 1.65 * dpr; g.setLineDash(st.dash.map(d => d * dpr));
       g.beginPath();
       for (let k = 0; k < p.freq.length; k++) {
         const x = xOf(p.freq[k]), y = pad.t + ((dbMax - p.magDb[name][k]) / (dbMax - dbMin)) * phHalf;
@@ -289,34 +633,86 @@ function drawDeckPlot() {
       g.stroke();
       g.beginPath();
       for (let k = 0; k < p.freq.length; k++) {
-        const x = xOf(p.freq[k]), y = pad2.t + ((phMax - p.phaseDeg[name][k]) / (phMax - phMin)) * phHalf;
+        const x = xOf(p.freq[k]), y = pad2.t + ((180 - p.phaseDeg[name][k]) / 360) * phHalf;
         if (k === 0) g.moveTo(x, y); else g.lineTo(x, y);
       }
       g.stroke();
     });
+    g.restore();
     g.setLineDash([]);
-    updateCursorReadout(p, pad, pw, h, dpr, true);
+
+    const primarySig = names[0] || Object.keys(p.magDb)[0];
+    const idxAt = frac => Math.max(0, Math.min(p.freq.length - 1, Math.round(frac * (p.freq.length - 1))));
+    const cLines = drawCursors(g, pad, pw, h, dpr, fr => p.freq[idxAt(fr)], fr => p.magDb[primarySig][idxAt(fr)], 'Hz', 'dB');
+    const kHov = hoverX !== null
+      ? idxAt(zoomRange[0] + Math.max(0, Math.min(1, (hoverX * dpr - pad.l) / pw)) * (zoomRange[1] - zoomRange[0]))
+      : p.freq.length - 1;
+    const lines = [`f = ${fmtEng(p.freq[kHov], 'Hz')}`, ...names.map(n => `${n}: ${p.magDb[n][kHov].toFixed(2)} dB  ${p.phaseDeg[n][kHov].toFixed(1)}°`), ...cLines];
+    readoutEl.textContent = lines.join('\n');
     return;
   }
 
-  // .tran or .dc
-  const ph = Math.max(10, h - pad.t - pad.b);
+  if (p.kind === 'dc2') {
+    // 2D Nested Curve Tracer Family!
+    const xs = p.sweep;
+    const xMin = xs[0], xMax = xs[xs.length - 1];
+    const allSigs = activeTraceList(p);
+    const sig = allSigs.find(s => !hiddenSigs.has(s)) || allSigs[0];
+    const isCur = sig.startsWith('i(');
+    const signFlip = isCur ? -1 : 1; // SPICE Vds branch current is negative when current enters drain!
+    let yMin = Infinity, yMax = -Infinity;
+    for (const c of p.curves) for (const raw of c.traces[sig]) { const v = signFlip * raw; yMin = Math.min(yMin, v); yMax = Math.max(yMax, v); }
+    const my = 0.08 * (yMax - yMin || 1); yMin = Math.min(0, yMin - my * 0.2); yMax += my;
+    drawGrid(g, pad, pw, ph, xMin, xMax, yMin, yMax, 'V', isCur ? 'A' : 'V');
+
+    p.curves.forEach((c, ci) => {
+      const lum = Math.round(125 + (130 * ci) / Math.max(1, p.curves.length - 1));
+      g.strokeStyle = `rgb(${lum},${lum},${lum})`;
+      g.lineWidth = 1.65 * dpr;
+      g.beginPath();
+      const arr = c.traces[sig];
+      for (let i = 0; i < xs.length; i++) {
+        const x = pad.l + ((xs[i] - xMin) / (xMax - xMin || 1)) * pw;
+        const y = pad.t + ((yMax - signFlip * arr[i]) / (yMax - yMin)) * ph;
+        if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+      }
+      g.stroke();
+      const yEnd = pad.t + ((yMax - signFlip * arr[xs.length - 1]) / (yMax - yMin)) * ph;
+      g.fillStyle = '#ccc'; g.textAlign = 'right'; g.textBaseline = 'bottom';
+      g.fillText(`${p.src2}=${fmtEng(c.v2, 'V')}`, pad.l + pw - 6 * dpr, yEnd - 3 * dpr);
+    });
+    readoutEl.textContent = `Curve Tracer: ${isCur ? '-' + sig : sig}\nSweep 1: ${p.src}\nSweep 2: ${p.src2} (${p.curves.length} steps)`;
+    return;
+  }
+
+  if (p.kind === 'op') {
+    readoutEl.textContent = `OP converged in ${p.iterations} Newton steps\nmax |KCL| = ${p.worstKcl.toExponential(2)} A`;
+    return;
+  }
+
+  // .tran or 1D .dc
   const xs = p.kind === 'tran' ? p.time : p.sweep;
   const xUnit = p.kind === 'tran' ? 's' : 'V';
+  const xFull0 = xs[0], xFull1 = xs[xs.length - 1];
+  const xMin = xFull0 + zoomRange[0] * (xFull1 - xFull0);
+  const xMax = xFull0 + zoomRange[1] * (xFull1 - xFull0);
   const allNames = Object.keys(p.traces).filter(n => n.startsWith('v('));
   const names = allNames.filter(n => !hiddenSigs.has(n));
   let yMin = Infinity, yMax = -Infinity;
   for (const n of names) {
     const arr = p.traces[n];
-    for (let i = 0; i < arr.length; i++) { if (arr[i] < yMin) yMin = arr[i]; if (arr[i] > yMax) yMax = arr[i]; }
+    for (let i = 0; i < arr.length; i++) if (xs[i] >= xMin && xs[i] <= xMax) {
+      if (arr[i] < yMin) yMin = arr[i];
+      if (arr[i] > yMax) yMax = arr[i];
+    }
   }
   if (!Number.isFinite(yMin)) { yMin = -1; yMax = 1; }
   if (Math.abs(yMax - yMin) < 1e-6) { yMin -= 0.5; yMax += 0.5; }
   else { const m = 0.08 * (yMax - yMin); yMin -= m; yMax += m; }
 
-  const xMin = xs[0], xMax = xs[xs.length - 1];
-  drawGrid(g, pad, pw, ph, xMin, xMax, yMin, yMax, xUnit, 'V', false);
-
+  drawGrid(g, pad, pw, ph, xMin, xMax, yMin, yMax, xUnit, 'V');
+  g.save();
+  g.beginPath(); g.rect(pad.l, pad.t, pw, ph); g.clip();
   allNames.forEach((name, idx) => {
     if (hiddenSigs.has(name)) return;
     const st = LINE_STYLES[idx % LINE_STYLES.length], arr = p.traces[name];
@@ -329,166 +725,220 @@ function drawDeckPlot() {
     }
     g.stroke();
   });
+  g.restore();
   g.setLineDash([]);
-  updateCursorReadout(p, pad, pw, h, dpr, false);
+
+  const primarySig = names.includes('v(out)') ? 'v(out)' : names[0] || allNames[0];
+  const idxAt = frac => Math.max(0, Math.min(xs.length - 1, Math.round(frac * (xs.length - 1))));
+  const cLines = primarySig ? drawCursors(g, pad, pw, h, dpr, fr => xs[idxAt(fr)], fr => p.traces[primarySig][idxAt(fr)], xUnit, 'V') : [];
+
+  let kHov = xs.length - 1;
+  if (hoverX !== null) {
+    const local = Math.max(0, Math.min(1, (hoverX * dpr - pad.l) / pw));
+    const gFrac = zoomRange[0] + local * (zoomRange[1] - zoomRange[0]);
+    kHov = idxAt(gFrac);
+    const cx = pad.l + local * pw;
+    g.strokeStyle = 'rgba(255,255,255,0.22)'; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(cx, pad.t); g.lineTo(cx, h - pad.b); g.stroke();
+  }
+  const head = p.kind === 'tran' ? `t = ${fmtEng(xs[kHov], 's')}` : `${p.src} = ${fmtEng(xs[kHov], 'V')}`;
+  readoutEl.textContent = [head, ...names.map(n => `${n}: ${fmtEng(p.traces[n][kHov], 'V')}`), ...cLines].join('\n');
 }
 
-function updateCursorReadout(p, pad, pw, h, dpr, isAc) {
-  const xs = isAc ? p.freq : p.kind === 'tran' ? p.time : p.sweep;
-  let k = xs.length - 1;
-  if (hoverX !== null) {
-    const frac = Math.max(0, Math.min(1, (hoverX * dpr - pad.l) / pw));
-    if (isAc) {
-      const target = Math.pow(10, Math.log10(xs[0]) + frac * Math.log10(xs[xs.length - 1] / xs[0]));
-      let best = Infinity;
-      for (let i = 0; i < xs.length; i++) { const d = Math.abs(xs[i] - target); if (d < best) { best = d; k = i; } }
-    } else k = Math.round(frac * (xs.length - 1));
-    const cx = isAc
-      ? pad.l + (Math.log10(xs[k] / xs[0]) / Math.log10(xs[xs.length - 1] / xs[0])) * pw
-      : pad.l + ((xs[k] - xs[0]) / (xs[xs.length - 1] - xs[0] || 1)) * pw;
-    ctx2d.strokeStyle = 'rgba(255,255,255,0.28)';
-    ctx2d.lineWidth = 1;
-    ctx2d.beginPath(); ctx2d.moveTo(cx, pad.t); ctx2d.lineTo(cx, h - pad.b); ctx2d.stroke();
-  }
-  const head = isAc ? `f = ${fmtEng(xs[k], 'Hz')}` : p.kind === 'tran' ? `t = ${fmtEng(xs[k], 's')}` : `${p.src} = ${fmtEng(xs[k], 'V')}`;
-  const lines = [head];
-  if (isAc) {
-    for (const n of Object.keys(p.magDb)) if (!hiddenSigs.has(n)) lines.push(`${n}: ${p.magDb[n][k].toFixed(2)} dB  ${p.phaseDeg[n][k].toFixed(1)}°`);
-  } else {
-    for (const n of Object.keys(p.traces)) if (n.startsWith('v(') && !hiddenSigs.has(n)) lines.push(`${n}: ${fmtEng(p.traces[n][k], 'V')}`);
-  }
-  readoutEl.textContent = lines.join('\n');
+function populateXYSelectors() {
+  const tr = currentRes?.primary?.traces;
+  if (!tr) return;
+  const keys = Object.keys(tr);
+  xyX.innerHTML = keys.map(k => `<option value="${k}">${k}</option>`).join('');
+  xyY.innerHTML = keys.map(k => `<option value="${k}">${k}</option>`).join('');
+  if (keys.length >= 2) { xyX.value = keys[0]; xyY.value = keys.includes('v(out)') ? 'v(out)' : keys[1]; }
 }
 
 function runDeck() {
-  stopMonteCarlo();
+  if (viewMode === 'mc') setViewMode('wave', false);
   const t0 = performance.now();
   try {
     currentRes = simulate(deckEl.value);
     const ms = performance.now() - t0;
     const p = currentRes.primary;
     hiddenSigs.clear();
-    const sigNames = p.kind === 'ac' ? Object.keys(p.magDb) : p.traces ? Object.keys(p.traces).filter(n => n.startsWith('v(')) : [];
-    // Hide ground/virtual 0.01-ohm helper node ac_n only if >3 signals; keep clean default
-    renderSignalChips(sigNames);
-    renderOpTable(p.op || currentRes.op?.values);
-    ledgerEl.innerHTML = `SEL symbolic Jacobians · max |KCL|: <b>${(p.worstKcl ?? 0).toExponential(2)} A</b> · ${ms.toFixed(1)} ms`;
-    drawDeckPlot();
+    if (p.traces && 'v(ac_n)' in p.traces) hiddenSigs.add('v(ac_n)');
+    zoomRange = [0, 1]; cursorA = null; cursorB = null;
+    populateXYSelectors();
+    renderSignalChips();
+    renderOpAndDevices();
+    refreshSchematic();
+    updateMeasurements();
+    ledgerEl.innerHTML = `sel/devices.sel · max |KCL|: <b>${(p.worstKcl ?? 0).toExponential(2)} A</b> · ${ms.toFixed(1)} ms`;
+    drawCurrentView();
   } catch (err) {
     ledgerEl.innerHTML = `<b style="color:#fff">ERROR:</b> ${err.message}`;
   }
 }
 
-// ---- WebGPU 2,048-circuit Monte Carlo Phosphor Density Cloud (compiled from sel/ensemble.sel) ------------------
-function stopMonteCarlo() {
-  mcActive = false;
-  mcBtn.classList.remove('active');
-  mcPresetEl.style.display = 'none';
+// ---- WebGPU 2,048-circuit Monte Carlo Phosphor Cloud ------------------------------------------------------------
+function stopMC() {
   if (mcAnim) { cancelAnimationFrame(mcAnim); mcAnim = 0; }
 }
 
-async function startMonteCarlo() {
-  stopMonteCarlo();
-  mcActive = true;
-  mcBtn.classList.add('active');
-  mcPresetEl.style.display = '';
-  signalsEl.innerHTML = '<span style="color:#bbb">WebGPU WGSL compiled from sel/devices.sel + sel/ensemble.sel · 2,048 parallel nonlinear RLC-diode circuits · white = v2(t) rectified cloud, grey = v1(t) tank cloud</span>';
-
+async function startMC() {
+  stopMC();
+  renderSignalChips();
+  measPill.textContent = '';
   const device = await openDevice().catch(() => null);
   if (!device) {
-    ledgerEl.innerHTML = '<b>WebGPU unavailable in this browser</b> (use DECK MNA or a WebGPU browser)';
+    const {w, h} = resizeCanvas();
+    ctx2d.fillStyle = '#000'; ctx2d.fillRect(0, 0, w, h);
+    readoutEl.textContent = 'WebGPU unavailable in this browser.\nUse WAVE / FFT / X-Y / NOISE & SENS.';
     return;
   }
   const runName = mcPresetEl.value;
   const run = await openRun(device, 'live/' + runName);
   const {M, steps, dt} = run.meta;
   const {w, h, dpr} = resizeCanvas();
-  const pad = {l: 72 * dpr, r: 22 * dpr, t: 22 * dpr, b: 34 * dpr};
+  const pad = {l: 76 * dpr, r: 22 * dpr, t: 20 * dpr, b: 32 * dpr};
   const pw = Math.max(10, w - pad.l - pad.r), ph = Math.max(10, h - pad.t - pad.b);
   const yMin = -8.5, yMax = 8.5, tMax = steps * dt;
-
-  // Floating-point phosphor accumulation buffers (v2 rectified output & v1 tank)
-  const lightV2 = new Float32Array(w * h);
-  const lightV1 = new Float32Array(w * h);
+  const lightV2 = new Float32Array(w * h), lightV1 = new Float32Array(w * h);
   const img = ctx2d.createImageData(w, h);
   let prevV1 = null, prevV2 = null;
 
-  function splatSegment(buf, x0, y0, x1, y1) {
+  const splat = (buf, x0, y0, x1, y1) => {
     const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0)));
     for (let s = 0; s <= n; s++) {
-      const a = s / n;
-      const xi = Math.round(x0 + (x1 - x0) * a), yi = Math.round(y0 + (y1 - y0) * a);
-      if (xi >= pad.l && xi < pad.l + pw && yi >= pad.t && yi < pad.t + ph) {
-        buf[yi * w + xi] += 1.0;
-      }
+      const a = s / n, xi = Math.round(x0 + (x1 - x0) * a), yi = Math.round(y0 + (y1 - y0) * a);
+      if (xi >= pad.l && xi < pad.l + pw && yi >= pad.t && yi < pad.t + ph) buf[yi * w + xi] += 1;
     }
-  }
-
-  function renderPhosphor() {
-    // Exact logarithmic compression from owavefront/viewer/index.html, in pure monochrome
-    const d = img.data;
-    const norm2 = Math.log(1 + 0.45 * 90), norm1 = Math.log(1 + 0.35 * 90);
-    for (let i = 0, p = 0; i < w * h; i++, p += 4) {
-      const b2 = Math.min(1, Math.log(1 + 0.45 * lightV2[i]) / norm2);
-      const b1 = Math.min(1, Math.log(1 + 0.35 * lightV1[i]) / norm1) * 0.42;
-      const lum = Math.min(255, Math.round(Math.min(1, b2 + b1) * 255));
-      d[p] = lum; d[p + 1] = lum; d[p + 2] = lum; d[p + 3] = 255;
-    }
-    ctx2d.putImageData(img, 0, 0);
-    drawGrid(ctx2d, pad, pw, ph, 0, tMax, yMin, yMax, 's', 'V', false);
-  }
+  };
 
   const CHUNK = 4;
   async function tick() {
-    if (!mcActive) return;
-    if (run.step >= steps) return;
+    if (viewMode !== 'mc' || run.step >= steps) return;
     const tPrev = run.step * dt;
-    const nStep = Math.min(CHUNK, steps - run.step);
-    await run.advance(nStep);
-    if (!mcActive) return;
-    const q = await run.read(run.input.q);
-    const tNow = run.step * dt;
+    await run.advance(Math.min(CHUNK, steps - run.step));
+    if (viewMode !== 'mc') return;
+    const q = await run.read(run.input.q), tNow = run.step * dt;
     const x0 = pad.l + (tPrev / tMax) * pw, x1 = pad.l + (tNow / tMax) * pw;
     const v1Now = q.subarray(0, M), v2Now = q.subarray(2 * M, 3 * M);
     if (prevV1) {
       for (let m = 0; m < M; m++) {
-        const y1a = pad.t + ((yMax - prevV1[m]) / (yMax - yMin)) * ph;
-        const y1b = pad.t + ((yMax - v1Now[m]) / (yMax - yMin)) * ph;
-        const y2a = pad.t + ((yMax - prevV2[m]) / (yMax - yMin)) * ph;
-        const y2b = pad.t + ((yMax - v2Now[m]) / (yMax - yMin)) * ph;
-        splatSegment(lightV1, x0, y1a, x1, y1b);
-        splatSegment(lightV2, x0, y2a, x1, y2b);
+        splat(lightV1, x0, pad.t + ((yMax - prevV1[m]) / 17) * ph, x1, pad.t + ((yMax - v1Now[m]) / 17) * ph);
+        splat(lightV2, x0, pad.t + ((yMax - prevV2[m]) / 17) * ph, x1, pad.t + ((yMax - v2Now[m]) / 17) * ph);
       }
     }
-    prevV1 = Float32Array.from(v1Now);
-    prevV2 = Float32Array.from(v2Now);
-    renderPhosphor();
-    let meanV2 = 0, minV2 = Infinity, maxV2 = -Infinity;
-    for (let m = 0; m < M; m++) { meanV2 += v2Now[m]; minV2 = Math.min(minV2, v2Now[m]); maxV2 = Math.max(maxV2, v2Now[m]); }
-    meanV2 /= M;
+    prevV1 = Float32Array.from(v1Now); prevV2 = Float32Array.from(v2Now);
+    const d = img.data, n2 = Math.log(1 + 0.45 * 90), n1 = Math.log(1 + 0.35 * 90);
+    for (let i = 0, p = 0; i < w * h; i++, p += 4) {
+      const lum = Math.min(255, Math.round(Math.min(1, Math.log(1 + 0.45 * lightV2[i]) / n2 + (Math.log(1 + 0.35 * lightV1[i]) / n1) * 0.4) * 255));
+      d[p] = lum; d[p + 1] = lum; d[p + 2] = lum; d[p + 3] = 255;
+    }
+    ctx2d.putImageData(img, 0, 0);
+    drawGrid(ctx2d, pad, pw, ph, 0, tMax, yMin, yMax, 's', 'V');
+    let mean = 0, mn = Infinity, mx = -Infinity;
+    for (let m = 0; m < M; m++) { mean += v2Now[m]; mn = Math.min(mn, v2Now[m]); mx = Math.max(mx, v2Now[m]); }
     ledgerEl.innerHTML = `WebGPU .sel (${M}x) · step ${run.step}/${steps} · KCL RMS worst: <b>${run.worst.toExponential(2)} A</b>`;
-    readoutEl.textContent = `${runName} (M = ${M})\nt = ${fmtEng(tNow, 's')}\nv2 mean = ${meanV2.toFixed(3)} V\nv2 spread = [${minV2.toFixed(2)}, ${maxV2.toFixed(2)}] V`;
+    readoutEl.textContent = `${runName} (M = ${M})\nt = ${fmtEng(tNow, 's')}\nv2 mean = ${(mean / M).toFixed(3)} V\nspread = [${mn.toFixed(2)}, ${mx.toFixed(2)}] V`;
     if (run.step < steps) mcAnim = requestAnimationFrame(tick);
   }
   tick();
 }
 
-presetEl.onchange = () => { deckEl.value = PRESETS[presetEl.value]; runDeck(); };
-runBtn.onclick = runDeck;
-mcBtn.onclick = () => { if (mcActive) runDeck(); else startMonteCarlo(); };
-mcPresetEl.onchange = () => { if (mcActive) startMonteCarlo(); };
-deckEl.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); runDeck(); } });
-canvas.addEventListener('mousemove', e => {
-  if (mcActive) return;
-  hoverX = e.offsetX;
-  drawDeckPlot();
-});
-canvas.addEventListener('mouseleave', () => { if (!mcActive) { hoverX = null; drawDeckPlot(); } });
-window.addEventListener('resize', () => { if (!mcActive) drawDeckPlot(); });
+function setViewMode(mode, redraw = true) {
+  stopMC();
+  viewMode = mode;
+  document.querySelectorAll('.vtab').forEach(b => b.classList.toggle('active', b.dataset.view === mode));
+  mcPresetEl.style.display = mode === 'mc' ? '' : 'none';
+  xyControls.style.display = mode === 'xy' ? 'inline-flex' : 'none';
+  renderSignalChips();
+  updateMeasurements();
+  if (mode === 'mc') startMC();
+  else if (redraw) drawCurrentView();
+}
 
-deckEl.value = PRESETS.bridge;
-const urlMode = new URLSearchParams(location.search).get('mode');
-if (urlMode === 'mc') startMonteCarlo();
-else runDeck();
+document.querySelectorAll('.vtab').forEach(b => { b.onclick = () => setViewMode(b.dataset.view); });
+presetEl.onchange = () => {
+  deckEl.value = PRESETS[presetEl.value];
+  if (presetEl.value === 'colpitts' && viewMode === 'fft') setViewMode('wave', false);
+  runDeck();
+};
+runBtn.onclick = runDeck;
+fitBtn.onclick = () => { zoomRange = [0, 1]; cursorA = null; cursorB = null; drawCurrentView(); };
+shareBtn.onclick = async () => {
+  const url = `${location.origin}${location.pathname}#deck=${encodeURIComponent(deckEl.value)}`;
+  history.replaceState(null, '', `#deck=${encodeURIComponent(deckEl.value)}`);
+  try { await navigator.clipboard.writeText(url); shareBtn.textContent = 'COPIED'; setTimeout(() => { shareBtn.textContent = 'SHARE'; }, 1400); } catch {}
+};
+csvBtn.onclick = () => {
+  if (!currentRes) return;
+  const p = currentRes.primary;
+  let rows = [];
+  if (p.kind === 'ac') {
+    const ks = Object.keys(p.magDb);
+    rows.push(['freq_hz', ...ks.flatMap(k => [`${k}_dB`, `${k}_deg`])].join(','));
+    for (let i = 0; i < p.freq.length; i++) rows.push([p.freq[i], ...ks.flatMap(k => [p.magDb[k][i], p.phaseDeg[k][i]])].join(','));
+  } else if (p.traces) {
+    const xs = p.time || p.sweep, ks = Object.keys(p.traces);
+    rows.push([p.time ? 'time_s' : p.src, ...ks].join(','));
+    for (let i = 0; i < xs.length; i++) rows.push([xs[i], ...ks.map(k => p.traces[k][i])].join(','));
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([rows.join('\n')], {type: 'text/csv'}));
+  a.download = 'ospice-traces.csv'; a.click();
+};
+
+tabSchem.onclick = () => { tabSchem.classList.add('active'); tabOp.classList.remove('active'); schemBox.style.display = ''; opBox.style.display = 'none'; };
+tabOp.onclick = () => { tabOp.classList.add('active'); tabSchem.classList.remove('active'); schemBox.style.display = 'none'; opBox.style.display = 'block'; };
+expandSchemBtn.onclick = () => {
+  const on = leftEl.classList.toggle('schem-focus');
+  mainGrid.classList.toggle('wide-schem', on);
+  expandSchemBtn.textContent = on ? 'COLLAPSE' : 'EXPAND';
+  drawCurrentView();
+};
+xyX.onchange = xyY.onchange = drawCurrentView;
+mcPresetEl.onchange = () => { if (viewMode === 'mc') startMC(); };
+deckEl.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); runDeck(); } });
+
+// Plot Mouse Interactions: Cursors A & B, Wheel-Zoom, Drag-Pan
+canvas.addEventListener('mousedown', e => { dragPan = {startX: e.offsetX, moved: false, orig: [...zoomRange]}; });
+window.addEventListener('mouseup', e => {
+  if (!dragPan) return;
+  if (!dragPan.moved && viewMode === 'wave' && currentRes) {
+    const dpr = window.devicePixelRatio || 1, padL = 80 * dpr, pw = Math.max(10, canvas.width - padL - 24 * dpr);
+    const local = Math.max(0, Math.min(1, (e.offsetX * dpr - padL) / pw));
+    const gFrac = zoomRange[0] + local * (zoomRange[1] - zoomRange[0]);
+    if (e.shiftKey) cursorB = gFrac; else cursorA = gFrac;
+    drawCurrentView();
+  }
+  dragPan = null;
+});
+canvas.addEventListener('mousemove', e => {
+  hoverX = e.offsetX;
+  if (dragPan && Math.abs(e.offsetX - dragPan.startX) > 4) {
+    dragPan.moved = true;
+    const dpr = window.devicePixelRatio || 1, pw = Math.max(10, canvas.width - 104 * dpr);
+    const span = dragPan.orig[1] - dragPan.orig[0];
+    const delta = -((e.offsetX - dragPan.startX) * dpr / pw) * span;
+    const n0 = Math.max(0, Math.min(1 - span, dragPan.orig[0] + delta));
+    zoomRange = [n0, n0 + span];
+  }
+  if (viewMode === 'wave') drawCurrentView();
+});
+canvas.addEventListener('mouseleave', () => { hoverX = null; if (viewMode === 'wave') drawCurrentView(); });
+canvas.addEventListener('wheel', e => {
+  if (viewMode !== 'wave') return;
+  e.preventDefault();
+  const dpr = window.devicePixelRatio || 1, padL = 80 * dpr, pw = Math.max(10, canvas.width - padL - 24 * dpr);
+  const local = Math.max(0, Math.min(1, (e.offsetX * dpr - padL) / pw));
+  const anchor = zoomRange[0] + local * (zoomRange[1] - zoomRange[0]);
+  const span = Math.max(0.01, Math.min(1, (zoomRange[1] - zoomRange[0]) * (e.deltaY > 0 ? 1.18 : 0.84)));
+  const n0 = Math.max(0, Math.min(1 - span, anchor - local * span));
+  zoomRange = [n0, n0 + span];
+  drawCurrentView();
+}, {passive: false});
+window.addEventListener('resize', drawCurrentView);
+
+const hashDeck = location.hash.startsWith('#deck=') ? decodeURIComponent(location.hash.slice(6)) : null;
+deckEl.value = hashDeck || PRESETS.bridge_zener;
+runDeck();
 </script>
 </html>
