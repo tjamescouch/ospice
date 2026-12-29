@@ -53,5 +53,6 @@ Because `sel/devices.sel` and the MNA adjoint already exist, `ospice` can optimi
 
 ### 5. Schematic Capture & Mixed-Signal Co-Simulation with `owaveform` / `sel2rtl`
 - **5.1** Upgrade `viewer/schematic.mjs` from read-only auto-layout + click-to-probe into a bidirectional schematic editor (drag components onto a snap grid, draw orthogonal wires, double-click values to update the SPICE deck in place while preserving hand-authored comments).
+  - **Status**: built. The netlist text is the only state, and each edit changes only the tokens it has to. `viewer/layout.mjs` places parts on a grid and routes orthogonal wires; `tests/test_schematic.py` reads the netlist back from the drawing for every preset and 250 generated decks. Wires are routed automatically between the pins that the user joins, so their bends can't be drawn by hand.
 - **5.2** Build an analog-digital bridge (`A2D` Schmitt-trigger / CMOS threshold ports and `D2A` finite-slew / $R_{\text{out}}$ drivers) connecting `owaveform`'s event-driven 4-state Verilog / LUT4 kernel to `ospice`'s continuous MNA solver so a `sel2rtl` digital controller can close the loop around an analog plant in one browser tab.
 - **Done when**: a `sel2rtl`-synthesized PWM digital buck controller drives an `ospice` $LC$ + MOSFET + diode power stage in closed loop in the browser and matches discrete-time reference traces.

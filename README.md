@@ -27,7 +27,25 @@ brew install ngspice                                    # or apt-get install ngs
 
 - **Devices**: `R`, `C`, `L`, `K` (coupled inductors / transformers), `V` & `I` (`DC`, `AC`, `SIN`, `PULSE`, `PWL`), `E` / `G` / `F` / `H` controlled sources, `D` (Shockley + reverse Zener breakdown `BV`/`IBV` + `CJO`/`VJ`/`M`/`TT`), `M` (`NMOS`/`PMOS` Level-1 with body effect `GAMMA`/`PHI`, or the EKV-style `LEVEL=44` below, + `CGS`/`CGD`/`CBD` with `PB`/`MJ`), `J` (`NJF`/`PJF` JFET), `Q` (`NPN`/`PNP` Gummel–Poon: `IS`/`BF`/`BR`/`NF`/`NR`, Early `VAF`/`VAR`, high-level injection `IKF`/`IKR`, leakage `ISE`/`NE`/`ISC`/`NC`, terminal resistances `RB`/`RC`/`RE`, `CJE`/`VJE`/`MJE`/`CJC`/`VJC`/`MJC`/`TF`/`TR`; not `RBM`/`IRB`, `XTF`/`VTF`/`ITF`, `XCJC` or a substrate), `.subckt` / `.ends` + `X` hierarchy, `.param`, and `.ic` initial conditions.
 - **Analyses**: `.op` (with per-device power and small-signal `gm`/`gds` table), `.dc` (1D transfer curves and 2D nested transistor curve-tracer families), `.ac` (Bode magnitude, phase, `-3 dB` bandwidth, unity-gain frequency, and phase margin), `.tran` (trapezoidal + `pnjlim`, step set by local truncation error, KCL residual checked at every step; `.option step=fixed` turns the control off, `.option method=gear` selects Gear-2 for stiff switching circuits), `.noise` (adjoint Johnson thermal + shot noise spectral density and integrated $\text{V}_{\text{rms}}$, checked against $kT/C$), and `.sens` (exact adjoint normalized sensitivities $p\,\partial V/\partial p$).
-- **Workbench**: live auto-layout IEEE SVG schematic with click-to-probe node pills, dual measurement cursors (`A` & `B`, $\Delta t$, $1/\Delta t$, $\Delta V$), wheel zoom & pan, Cooley–Tukey FFT harmonic spectrum & THD%, X–Y Lissajous phase portraits, `#deck=` share links, CSV export, `.mc` yield histograms for the deck on screen, and a 2,048-circuit WebGPU `.sel` Monte Carlo phosphor density cloud.
+- **Workbench**: an IEEE schematic that edits the netlist (below) with click-to-probe node pills, dual measurement cursors (`A` & `B`, $\Delta t$, $1/\Delta t$, $\Delta V$), wheel zoom & pan, Cooley–Tukey FFT harmonic spectrum & THD%, X–Y Lissajous phase portraits, `#deck=` share links, CSV export, `.mc` yield histograms for the deck on screen, and a 2,048-circuit WebGPU `.sel` Monte Carlo phosphor density cloud.
+
+The schematic and the netlist are two views of one text. Type in the netlist and the drawing follows; on the
+drawing:
+
+| To | Do |
+| --- | --- |
+| move a part | drag it; it lands on a 10-unit grid and the wires follow |
+| turn or mirror it | select it, then `R` or `F` |
+| connect | drag from a pin to a pin, a wire, or a ground or supply symbol; `G` then a pin grounds it |
+| disconnect | select a wire or a pin, then `Delete` |
+| change a value, source or model | double-click the part |
+| add or remove a part | drag it from the toolbar; select it, then `Delete` |
+| undo | `⌘Z` or `Ctrl+Z` in the schematic |
+
+Each edit changes only the tokens it has to, so comments and spacing stay. Places are kept in `*@` comment lines,
+which other simulators skip. Wires are routed for you: you choose what they join, not where they bend. Connecting
+two nets renames one of them in the parts and in every `v(...)` of a directive. The inside of a `.subckt` can't be
+edited on the drawing, and MOSFETs, JFETs, controlled sources and `K` have to be typed in.
 
 `LEVEL=44` is a MOSFET that is smooth from weak to strong inversion, with terminal charges that sum
 to zero:
@@ -89,8 +107,8 @@ within 0.5 % for `.tran`, 0.001 dB and 0.01°. Without WebGPU it runs up to 256 
 | `reference.py` | independent closed-form answers (Lambert-W, exact ODE, Bode transfer functions), used only by tests |
 | `live.py` | compiles `sel/` to `viewer/devices.sel.mjs`, `viewer/devices.wgsl.mjs` and `viewer/live/*.wgsl` |
 | `viewer/sparse.mjs` | sparse LU for the browser engine: one Markowitz ordering, replayed across Newton steps and frequencies |
-| `viewer/worker.mjs`, `viewer/deckedit.mjs` | runs `.optimize` and `.mc` off the page's thread; writes values into a netlist without touching the rest |
-| `viewer/schematic.mjs` | auto-layout monochrome IEEE SVG schematic with click-to-probe nodes |
+| `viewer/worker.mjs`, `viewer/deckedit.mjs` | runs `.optimize` and `.mc` off the page's thread; changes values, nets and parts in a netlist without touching the rest |
+| `viewer/layout.mjs`, `viewer/schematic.mjs` | where parts and wires go; the drawing and its mouse and keys |
 | `viewer/index.html` | zero-dependency monochrome SPICE workbench and WebGPU phosphor ensemble viewer |
 | `tests/ngspice_oracle.py`, `tests/fuzz_decks.py` | batch ngspice runner and the seeded 250-deck generator behind `tests/test_ngspice.py` |
 
