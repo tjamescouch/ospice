@@ -29,6 +29,9 @@ BOLTZMANN_K = 1.380649e-23
 Q_ELEM = 1.602176634e-19
 TEMP_K = 300.15      # SPICE's default 27 C, for junctions and noise alike
 VT_NOM = BOLTZMANN_K * TEMP_K / Q_ELEM
+# .tran step control: truncation error of each charge or flux, and interpolation error of each
+# output, both relative to the largest value that quantity has reached.
+TRAN_RELTOL, INTERP_RELTOL, Q_FLOOR = 2e-5, 1e-3, 1e-18
 VT_300K = 0.025852  # kT/q at 300 K, used only by the precompiled ensemble (sel/ensemble.sel)
 GMIN_DEFAULT = 1e-12
 
@@ -237,6 +240,7 @@ class Deck:
     analyses: list[tuple[str, tuple[Any, ...]]]
     params: dict[str, float]
     ic: dict[str, float] = field(default_factory=dict)
+    options: dict[str, str] = field(default_factory=dict)
 
 
 def _parse_source_spec(rest: str, params: dict[str, float]) -> tuple[float, float, float, WaveformSpec | None]:
@@ -395,6 +399,7 @@ def parse_deck(text: str) -> Deck:
     models: dict[str, tuple[str, dict[str, float]]] = {}
     analyses: list[tuple[str, tuple[Any, ...]]] = []
     ic: dict[str, float] = {}
+    options: dict[str, str] = {}
     subckts: dict[str, tuple[list[str], list[str]]] = {}
     top_elem_lines: list[str] = []
 
@@ -429,6 +434,8 @@ def parse_deck(text: str) -> Deck:
             if cmd == ".param":
                 for kv in re.findall(r"([A-Za-z_]\w*)\s*=\s*([^\s]+)", line[6:]):
                     params[kv[0].lower()] = parse_val(kv[1], params)
+            elif cmd in (".option", ".options"):
+                options.update((k.lower(), v.lower()) for k, v in re.findall(r"([A-Za-z_]\w*)\s*=\s*([^\s]+)", line))
             elif cmd == ".ic":
                 for nm, val_s in re.findall(r"v\s*\(\s*([^)]+)\s*\)\s*=\s*([^\s]+)", line, flags=re.I):
                     ic[_norm_node(nm.strip())] = parse_val(val_s, params)
@@ -466,7 +473,7 @@ def parse_deck(text: str) -> Deck:
     elements = [_parse_elem_line(l, params) for l in expanded]
     if not analyses:
         analyses.append(("op", ()))
-    return Deck(title=title, elements=elements, models=models, analyses=analyses, params=params, ic=ic)
+    return Deck(title=title, elements=elements, models=models, analyses=analyses, params=params, ic=ic, options=options)
 
 
 # ---- 3. Modified Nodal Analysis (MNA) Solver + Adjoint Sensitivity & Noise --------------------------------------
@@ -491,33 +498,20 @@ def freq_grid(kind: str, pts: int, fstart: float, fstop: float) -> np.ndarray:
     return np.linspace(fstart, fstop, max(2, pts))
 
 
-def tran_schedule(corners: list[float], tstep: float, tstop: float) -> list[tuple[float, bool, bool]]:
-    """Internal time points as (t, restart, output).
+def divided_differences(ts: list[float], ys: list[np.ndarray]) -> list[np.ndarray]:
+    """Newton's coefficients of the polynomial through (ts, ys), constant term first."""
+    d = list(ys)
+    for o in range(1, len(d)):
+        for i in range(len(d) - 1, o - 1, -1):
+            d[i] = (d[i] - d[i - 1]) / (ts[i] - ts[i - o])
+    return d
 
-    Every multiple of the output step and every source corner is a time point. After t = 0 and
-    after each corner the step restarts at 1/256 of the output step (first one Backward-Euler)
-    and doubles, because the currents there are discontinuous.
-    """
-    n = max(1, math.ceil(tstop / tstep - 1e-9))
-    dt = tstop / n
-    tiny = 1e-9 * dt
-    marks = sorted([(k * dt, True) for k in range(1, n + 1)] + [(c, False) for c in corners])
-    out: list[tuple[float, bool, bool]] = []
-    t, h, restart = 0.0, dt / 256.0, True
-    for mark, is_output in marks:
-        if mark - t <= tiny:                    # a corner on top of an output point, in either order
-            if is_output and out:
-                out[-1] = (out[-1][0], out[-1][1], True)
-            if not is_output:
-                h, restart = dt / 256.0, True
-            continue
-        while mark - t > tiny:
-            t_next = mark if t + h >= mark - tiny else t + h
-            out.append((t_next, restart, is_output and t_next == mark))
-            t, h, restart = t_next, min(2.0 * h, dt), False
-        if not is_output:
-            h, restart = dt / 256.0, True
-    return out
+
+def newton_poly(ts: list[float], d: list[np.ndarray], t: float) -> np.ndarray:
+    v = d[-1]
+    for i in range(len(d) - 2, -1, -1):
+        v = v * (t - ts[i]) + d[i]
+    return v
 
 
 class MNACircuit:
@@ -1208,28 +1202,106 @@ class MNACircuit:
                     traces={k: np.asarray(v) for k, v in traces.items()}, worst_kcl=worst)
 
     def run_tran(self, tstep: float, tstop: float) -> dict[str, Any]:
+        """Transient with the step set by local truncation error; samples land on multiples of tstep.
+
+        Between source corners the rule is trapezoidal, entered by one Backward-Euler step because
+        currents jump at a corner. The error of a step is Milne's: the corrector's charge (or flux)
+        minus what the previous three points predict, scaled to the trapezoidal error h^3/12 times q's third derivative.
+        `.option step=fixed` turns the control off and never steps past an output.
+        """
+        n = max(1, math.ceil(tstop / tstep - 1e-9))
+        dt = tstop / n
+        tiny, h_min = 1e-9 * dt, 1e-6 * dt
+        fixed = self.deck.options.get("step") == "fixed"
+        h_max = dt if fixed else max(dt, tstop / 50.0)
+
         x, state, worst, _ = self.solve_nr(t=0.0, apply_ic=bool(self.deck.ic))
-        times = [0.0]
-        traces: dict[str, list[float]] = {f"v({n})": [float(x[self.node_idx[n]])] for n in self.nodes}
-        for el in self.branch_elems:
-            traces[f"i({el.name})"] = [float(x[self.branch_idx[el.name]])]
+        out = np.zeros((n + 1, self.dim))
+        out[0] = x
+        q_keys = [k for k in state if k.startswith(("q:", "phi:"))]
+        charges = lambda st: np.array([st[k] for k in q_keys])
+        q_max = np.maximum(Q_FLOOR, np.abs(charges(state)))
+        x_max = np.maximum(np.where(np.arange(self.dim) < self.n_nodes, 1e-6, 1e-9), np.abs(x))
+        marks = sorted({c for el in self.deck.elements if el.wave for c in el.wave.corners(tstop) if tiny < c < tstop - tiny})
 
-        corners = [c for el in self.deck.elements if el.wave for c in el.wave.corners(tstop)]
-        t_prev = 0.0
-        for t_now, restart, is_output in tran_schedule(corners, tstep, tstop):
-            method, ag0 = ("be", 1.0 / (t_now - t_prev)) if restart else ("trap", 2.0 / (t_now - t_prev))
-            x, state, kcl, _ = self.solve_nr(x_init=x, t=t_now, tran_ctx=dict(method=method, ag0=ag0, prev=state))
-            t_prev, worst = t_now, max(worst, kcl)
-            if not is_output:
+        t, nxt, steps, rejected = 0.0, 1, 0, 0
+        for mark in [*marks, tstop]:
+            if mark - t <= tiny and mark != tstop:
                 continue
-            times.append(t_now)
-            for n in self.nodes:
-                traces[f"v({n})"].append(float(x[self.node_idx[n]]))
-            for el in self.branch_elems:
-                traces[f"i({el.name})"].append(float(x[self.branch_idx[el.name]]))
+            start = (t, x, state, nxt)
+            # qs: charge history from the corner on. xs: solution history from the first step after
+            # it, because currents and resistive voltages may jump at the corner itself.
+            qs, xs = [(t, charges(state))], []
+            h, land = dt / 256.0, fixed
+            while mark - t > tiny:
+                end = nxt * dt if land and nxt <= n and nxt * dt < mark - tiny else mark
+                left = end - t
+                h_now = left if h >= left - tiny else h if fixed or h <= left / 2.0 else left / 2.0
+                t_new = end if h_now == left else t + h_now
+                first = len(qs) == 1
+                ctx = dict(method="be" if first else "trap", ag0=(1.0 if first else 2.0) / h_now, prev=state)
+                try:
+                    x_new, st_new, kcl, _ = self.solve_nr(x_init=x, t=t_new, tran_ctx=ctx)
+                except Drift:
+                    if fixed or h_now <= h_min:
+                        raise
+                    rejected, h = rejected + 1, h_now / 8.0
+                    continue
+                q_new = charges(st_new)
 
-        return dict(kind="tran", time=np.asarray(times),
-                    traces={k: np.asarray(v) for k, v in traces.items()}, worst_kcl=worst)
+                # Largest error over its tolerance: charges by truncation, outputs by interpolation.
+                err_q = err_x = 0.0
+                if not fixed and len(qs) >= 2 and q_keys:
+                    ts = [p[0] for p in qs] + [t_new]
+                    c = (ts[1] - ts[0]) ** 2 if len(qs) == 2 else h_now ** 3 / 2.0
+                    d = divided_differences(ts, [p[1] for p in qs] + [q_new])[-1]
+                    err_q = float(np.max(c * np.abs(d) / (TRAN_RELTOL * np.maximum(q_max, np.abs(q_new)))))
+                if not fixed and len(xs) == 3:
+                    ts = [p[0] for p in xs] + [t_new]
+                    c = h_now * h_now / 4.0 * (t_new - ts[1])
+                    d = divided_differences(ts, [p[1] for p in xs] + [x_new])[-1]
+                    err_x = float(np.max(c * np.abs(d) / (INTERP_RELTOL * np.maximum(x_max, np.abs(x_new)))))
+
+                tested = qs[1][0] - qs[0][0] if len(qs) == 2 else h_now     # the step the estimate is about
+                if err_q > 1.0 and tested > h_min * 1.001:
+                    rejected += 1
+                    if len(qs) == 2:        # the Backward-Euler step out of the corner was too long: redo it
+                        h = max(h_min, tested * max(0.1, 0.8 / math.sqrt(err_q)))
+                        t, x, state, nxt = start
+                        qs, xs = qs[:1], []
+                    else:
+                        h = max(h_min, h_now * max(0.1, 0.8 / math.cbrt(err_q)))
+                    continue
+                # Too curved to interpolate: step onto the output instead. Shrinking further would not
+                # help, since a current that rings under the trapezoidal rule rings at any step.
+                if err_x > 1.0 and not land and nxt <= n and nxt * dt < t_new - tiny:
+                    rejected, land = rejected + 1, True
+                    continue
+                land = fixed or err_x > 1.0
+                steps += 1
+
+                # Outputs inside the first step waited for this one: the corner is on the wrong side of a jump.
+                if len(qs) == 2:
+                    nxt = start[3]
+                xs = [*xs[-2:], (t_new, x_new)]
+                ts = [p[0] for p in xs]
+                d = divided_differences(ts, [p[1] for p in xs])
+                while nxt <= n and nxt * dt <= t_new + tiny:
+                    out[nxt] = x_new if abs(nxt * dt - t_new) <= tiny else newton_poly(ts, d, nxt * dt)
+                    nxt += 1
+                qs = [*qs[-2:], (t_new, q_new)]
+                q_max, x_max = np.maximum(q_max, np.abs(q_new)), np.maximum(x_max, np.abs(x_new))
+                t, x, state, worst = t_new, x_new, st_new, max(worst, kcl)
+
+                grow = 2.0 if fixed or len(qs) == 2 else min(2.0, 0.8 / math.cbrt(max(1e-9, err_q)))
+                if h_now == left and not first and grow >= 1.0:
+                    h = min(h_max, max(h, grow * h_now))    # cut short by a mark: that says nothing against h
+                else:
+                    h = min(h_max, max(h_min, h_now * max(0.5, grow)))
+
+        labels = [*(f"v({k})" for k in self.nodes), *(f"i({el.name})" for el in self.branch_elems)]
+        return dict(kind="tran", time=np.arange(n + 1) * dt, traces={k: out[:, i].copy() for i, k in enumerate(labels)},
+                    worst_kcl=worst, steps=steps, rejected=rejected)
 
 
 def simulate(deck_or_text: Deck | str, gmin: float = GMIN_DEFAULT) -> dict[str, Any]:

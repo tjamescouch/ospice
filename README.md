@@ -26,7 +26,7 @@ brew install ngspice                                    # or apt-get install ngs
 ## Capabilities
 
 - **Devices**: `R`, `C`, `L`, `K` (coupled inductors / transformers), `V` & `I` (`DC`, `AC`, `SIN`, `PULSE`, `PWL`), `E` / `G` / `F` / `H` controlled sources, `D` (Shockley + reverse Zener breakdown `BV`/`IBV` + `CJO`/`VJ`/`M`/`TT`), `M` (`NMOS`/`PMOS` Level-1 + `CGS`/`CGD`/`CBD` with `PB`/`MJ`), `J` (`NJF`/`PJF` JFET), `Q` (`NPN`/`PNP` Ebers–Moll + Early effect `VAF` + `CJE`/`VJE`/`MJE`/`CJC`/`VJC`/`MJC`/`TF`/`TR`), `.subckt` / `.ends` + `X` hierarchy, `.param`, and `.ic` initial conditions.
-- **Analyses**: `.op` (with per-device power and small-signal `gm`/`gds` table), `.dc` (1D transfer curves and 2D nested transistor curve-tracer families), `.ac` (Bode magnitude, phase, `-3 dB` bandwidth, unity-gain frequency, and phase margin), `.tran` (Trapezoidal + `pnjlim` with KCL residual checking at every step), `.noise` (adjoint Johnson thermal + shot noise spectral density and integrated $\text{V}_{\text{rms}}$, checked against $kT/C$), and `.sens` (exact adjoint normalized sensitivities $p\,\partial V/\partial p$).
+- **Analyses**: `.op` (with per-device power and small-signal `gm`/`gds` table), `.dc` (1D transfer curves and 2D nested transistor curve-tracer families), `.ac` (Bode magnitude, phase, `-3 dB` bandwidth, unity-gain frequency, and phase margin), `.tran` (trapezoidal + `pnjlim`, step set by local truncation error, KCL residual checked at every step; `.option step=fixed` turns the control off), `.noise` (adjoint Johnson thermal + shot noise spectral density and integrated $\text{V}_{\text{rms}}$, checked against $kT/C$), and `.sens` (exact adjoint normalized sensitivities $p\,\partial V/\partial p$).
 - **Workbench**: live auto-layout IEEE SVG schematic with click-to-probe node pills, dual measurement cursors (`A` & `B`, $\Delta t$, $1/\Delta t$, $\Delta V$), wheel zoom & pan, Cooley–Tukey FFT harmonic spectrum & THD%, X–Y Lissajous phase portraits, `#deck=` share links, CSV export, and a 2,048-circuit WebGPU `.sel` Monte Carlo phosphor density cloud.
 
 | File | What it is |
@@ -54,10 +54,6 @@ through `.dc`, `.ac`, `.tran` and `.noise`; every deck also solves `.op`.
 | `.op` `.dc` `.ac` | `1e-6` relative, `1e-9` floor |
 | `.noise` | `1e-6` relative, no floor (densities are themselves near `1e-9`) |
 | `.tran` | `5e-3` of the trace's largest magnitude |
-
-**Known misses.** 15 of the 62 `.tran` decks exceed `5e-3` on both engines. ospice integrates on
-the deck's output step, and there that step is too coarse. They run as strict expected failures
-(`TRAN_STEP_TOO_COARSE`), so a fix has to remove them from the list.
 
 Both simulators are set to the same `kT/q`: ngspice uses the 2014 CODATA constants, ospice the
 2018 ones. ngspice's tolerances are tightened so its own error is small.

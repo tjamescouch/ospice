@@ -23,17 +23,6 @@ import ospice
 
 REL, FLOOR, TRAN_REL = 1e-6, 1e-9, 5e-3
 
-# Known misses. ospice integrates .tran on the deck's own output step; on these decks that step
-# is too coarse for 5e-3. They still run, and strict=True turns an unexpected pass into a
-# failure, so this list cannot outlive the fix (PLAN.md 2.1, step control by truncation error).
-TRAN_STEP_TOO_COARSE = {2, 10, 30, 54, 66, 86, 102, 114, 130, 142, 158, 170, 198, 206, 226}
-
-
-def cases():
-    for i in range(fuzz_decks.COUNT):
-        miss = pytest.mark.xfail(strict=True, raises=AssertionError, reason=".tran output step too coarse for 5e-3 without step control")
-        yield pytest.param(i, marks=[miss] if i in TRAN_STEP_TOO_COARSE else [])
-
 
 def python_engine(text: str) -> dict:
     r = ospice.simulate(text)
@@ -87,7 +76,7 @@ def worst(ours: dict, ng: dict) -> list[tuple[float, str]]:
 
 
 @pytest.mark.parametrize("engine", [python_engine, browser_engine], ids=["python", "browser"])
-@pytest.mark.parametrize("i", list(cases()))
+@pytest.mark.parametrize("i", range(fuzz_decks.COUNT))
 def test_fuzz_deck_agrees_with_ngspice(i, engine):
     case = fuzz_decks.deck(i)
     ng = ngspice_oracle.run(case.text, vt=ospice.VT_NOM, gmin=ospice.GMIN_DEFAULT)

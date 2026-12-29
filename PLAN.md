@@ -21,11 +21,12 @@ Written 2026-12-28. Lists what is built on `feat/workbench-schematic-and-adjoint
 - **1.1** Install `ngspice` (`apt-get install -y ngspice` on Ubuntu CI, `brew install ngspice` locally) and add `tests/ngspice_oracle.py` that runs `ngspice -b -r rawfile.raw` in batch binary mode and parses the rawfile vectors.
 - **1.2** Build a seeded 250-circuit differential fuzz generator (`tests/fuzz_decks.py`) covering passive ladders, multi-diode/Zener clippers, NMOS/PMOS/CMOS stages, NPN/PNP amplifiers, JFET followers, and coupled `K` transformers across `.op`, `.dc`, `.ac`, `.tran`, and `.noise`.
 - **Done when**: all 250 seeded decks agree with `ngspice` within `< 1e-6` relative (`1e-9 V` floor) on `.op`/`.dc`/`.ac`/`.noise` and `< 5e-3` on `.tran`, and run in `.github/workflows/ci.yml`.
-- **Status**: 1.1 and 1.2 built; both engines are checked. All `.op`/`.dc`/`.ac`/`.noise` decks pass. 15 of 62 `.tran` decks miss `5e-3` because the fixed output step is too coarse; they run as strict expected failures until 2.1 lands.
+- **Status**: 1.1 and 1.2 built; both engines are checked. All `.op`/`.dc`/`.ac`/`.noise` decks pass. All `.tran` decks pass since 2.1.
 
 ### 2. Adaptive LTE Timestep Control, Gear-2 Stiff Integration & Sparse LU
-`ospice.py` and `viewer/spice.mjs` currently step `.tran` on a fixed `dt` using Backward-Euler startup + Trapezoidal integration and dense Gaussian elimination (`O(N^3)`).
+`ospice.py` and `viewer/spice.mjs` stepped `.tran` on a fixed `dt` using Backward-Euler startup + Trapezoidal integration and use dense Gaussian elimination (`O(N^3)`).
 - **2.1** Add Milne / predictor-corrector Local Truncation Error (LTE) estimation on reactive charges/fluxes ($q_C, \phi_L, q_D$) to shrink `dt` automatically across sharp `PULSE` edges and Zener/diode switching knees, and grow `dt` during smooth plateaus, interpolating onto requested output points.
+  - **Status**: built in both engines (`run_tran` / `runTran`, `tests/test_step_control.py`). On a sparse pulse train into an RC, 1,731 adaptive steps are more accurate than 80,328 fixed ones.
 - **2.2** Add `.option method=gear` (2nd-order BDF / Gear-2) so stiff switching converters and high-$Q$ inductive flybacks damp numerical ringing without needing snubber hacks.
 - **2.3** Replace dense `Float64Array(dim * dim)` elimination in `viewer/spice.mjs` with compressed-sparse-column (CSC) Markowitz-ordered sparse `LU` (reusing the symbolic elimination tree across Newton steps and `.ac` frequency points) so 500–2,000-node post-layout decks solve under 20 ms in the browser.
 - **Done when**: stiff boost/flyback converter decks converge without ringing under `method=gear`, adaptive `.tran` cuts step count by `>= 4x` on sparse pulse trains at equal accuracy, and a 500-node RC/MOS mesh solves `.op` + `.ac` in `< 50 ms` in Node.
