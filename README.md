@@ -95,6 +95,35 @@ that does not settle is redone in double precision (at most 256; the rest count 
 solved again in double precision so that the page can show how far apart the two are. In `tests/test_mc.py` that is
 within 0.5 % for `.tran`, 0.001 dB and 0.01°. Without WebGPU it runs up to 256 trials in double precision.
 
+`.digital` runs a Verilog design beside the circuit, clocked by itself (browser only; `ospice.py` refuses the deck):
+
+```spice
+.digital buck clk=25.6meg reset=4
+.a2d in_v v(out) bits=10 lo=0 hi=4 shift=5 on=r_soc[13]
+.d2a r_gate[13] v(g) lo=12 hi=0 x=12 rout=5 tr=20n
+.verilog
+module buck(input clk, input rst, input signed [15:0] in_v, ... output reg signed [15:0] r_gate);
+...
+.endverilog
+```
+
+`.a2d` drives an input from a node: one bit through a threshold (`vth=`) or a Schmitt trigger (`vil=`, `vih=`), or
+with `bits=` a converter that reads when the signal in `on=` rises. `.d2a` drives a node from an output through
+`rout`, taking `tr` from one level to the other; `x=` is the level for an unknown bit, and `z` lets go. The design
+runs in `owaveform`'s 4-state kernel, or with `map=lut4` as the LUT4 netlist its synthesizer makes. The solver's steps
+end where an output changes or an input crosses its threshold. `reset=` holds `rst` high for that many clocks.
+Logic has no delay of its own, and `.optimize` and `.mc` do not run with `.digital`.
+
+Preset 14 is a 12 V to 3.3 V buck converter whose controller is `sel/buck.sel`, compiled by `sel2rtl`.
+`tests/test_digital.py` checks it against tools that share no code with the kernel or the solver:
+
+| Part | Against | Result |
+| --- | --- | --- |
+| every register at every clock | `sel2rtl`'s reference, and Icarus Verilog | equal |
+| the LUT4 netlist, first 0.3 ms | the Verilog | equal |
+| the power stage, given the same gate drive | ngspice | within 0.5 % of the peak; within 5 mV at a tenth of the step |
+| the closed loop | difference equations written by hand (`tests/buck_reference.py`) | within 25 mV, 7 mV rms (the equations give the diode one fixed drop) |
+
 | File | What it is |
 | --- | --- |
 | `sel/devices.sel` | Shockley/Zener diode, Level-1 and EKV-style MOSFETs, JFET, and Gummel–Poon BJT equations + symbolic Jacobians |
@@ -109,6 +138,8 @@ within 0.5 % for `.tran`, 0.001 dB and 0.01°. Without WebGPU it runs up to 256 
 | `viewer/sparse.mjs` | sparse LU for the browser engine: one Markowitz ordering, replayed across Newton steps and frequencies |
 | `viewer/worker.mjs`, `viewer/deckedit.mjs` | runs `.optimize` and `.mc` off the page's thread; changes values, nets and parts in a netlist without touching the rest |
 | `viewer/layout.mjs`, `viewer/schematic.mjs` | where parts and wires go; the drawing and its mouse and keys |
+| `viewer/digital.mjs`, `viewer/owaveform.mjs` | `.digital`: the bridge between solver and Verilog kernel; `owaveform` 0.2.0, bundled by `vendor/owaveform` |
+| `sel/buck.sel`, `buck.py`, `viewer/buck.cir` | the buck's controller, what compiles it to Verilog, and the deck that holds both |
 | `viewer/index.html` | zero-dependency monochrome SPICE workbench and WebGPU phosphor ensemble viewer |
 | `tests/ngspice_oracle.py`, `tests/fuzz_decks.py` | batch ngspice runner and the seeded 250-deck generator behind `tests/test_ngspice.py` |
 

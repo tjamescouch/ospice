@@ -89,6 +89,7 @@ footer{display:flex;align-items:center;justify-content:space-between;padding:0 1
       <option value="cheby_opt">11 · 4th-Order Chebyshev Filter, Sized (.optimize)</option>
       <option value="opamp_opt">12 · CMOS Op-Amp Compensation, Sized (.optimize)</option>
       <option value="opamp_mc">13 · CMOS Op-Amp Yield, 4,096 Trials (.mc)</option>
+      <option value="buck">14 · Digital Buck Converter, Verilog in the Loop (.digital)</option>
     </select>
     <button id="runBtn" class="primary" title="Simulate deck (Cmd/Ctrl + Enter)">RUN</button>
     <button id="fitBtn" title="Reset zoom &amp; cursors">FIT</button>
@@ -155,7 +156,7 @@ footer{display:flex;align-items:center;justify-content:space-between;padding:0 1
 </div>
 
 <script type="module">
-import {simulate, computeFFT, parseDeck} from './spice.mjs';
+import {simulate, computeFFT, parseDeck, useDigital} from './spice.mjs';
 import {Schematic} from './schematic.mjs';
 import {PALETTE} from './deckedit.mjs';
 import {openDevice, openRun} from './solver.mjs';
@@ -489,7 +490,7 @@ function activeTraceList(p) {
     const vKeys = Object.keys(p.traces).filter(k => k.startsWith('v('));
     return iKeys.length ? [...iKeys, ...vKeys] : vKeys;
   }
-  if (p.traces) return Object.keys(p.traces).filter(k => k.startsWith('v('));
+  if (p.traces) return Object.keys(p.traces).filter(k => /^[vd]\(/.test(k));
   return [];
 }
 
@@ -824,7 +825,7 @@ function drawCurrentView() {
   const xFull0 = xs[0], xFull1 = xs[xs.length - 1];
   const xMin = xFull0 + zoomRange[0] * (xFull1 - xFull0);
   const xMax = xFull0 + zoomRange[1] * (xFull1 - xFull0);
-  const allNames = Object.keys(p.traces).filter(n => n.startsWith('v('));
+  const allNames = Object.keys(p.traces).filter(n => /^[vd]\(/.test(n));
   const names = allNames.filter(n => !hiddenSigs.has(n));
   let yMin = Infinity, yMax = -Infinity;
   for (const n of names) {
@@ -883,8 +884,14 @@ function populateXYSelectors() {
 }
 
 let sizing = null;                 // the worker, while a .optimize is running
+let digital = null;                // the Verilog kernel, loaded by the first deck that needs it
 
 function runDeck() {
+  if (!digital && /^\s*\.digital\b/im.test(deckEl.value)) {
+    ledgerEl.textContent = 'loading the Verilog kernel…';
+    import('./digital.mjs').then(m => { useDigital(m.openDigital); digital = m; runDeck(); }, e => { ledgerEl.textContent = `ERROR: ${e.message}`; });
+    return;
+  }
   sizing?.terminate(); sizing = null;
   mcAgain = viewMode === 'mc' && !mcPresetEl.value;
   if (viewMode === 'mc') setViewMode('wave', false);
@@ -935,13 +942,14 @@ function show(deck) {
     const p = currentRes.primary;
     hiddenSigs.clear();
     if (p.traces && 'v(ac_n)' in p.traces) hiddenSigs.add('v(ac_n)');
+    if (p.digital && 'v(out)' in p.traces) for (const k of Object.keys(p.traces)) if (!/^(v\(out\)|d\([^[]*\))$/.test(k)) hiddenSigs.add(k);   // switching nodes would cover it
     zoomRange = [0, 1]; cursorA = null; cursorB = null;
     populateXYSelectors();
     renderSignalChips();
     renderOpAndDevices();
     refreshSchematic();
     updateMeasurements();
-    ledgerEl.innerHTML = `sel/devices.sel · max |KCL|: <b>${(p.worstKcl ?? 0).toExponential(2)} A</b> · ${ms.toFixed(1)} ms`;
+    ledgerEl.innerHTML = `sel/devices.sel · max |KCL|: <b>${(p.worstKcl ?? 0).toExponential(2)} A</b> · ${ms.toFixed(1)} ms${p.digital ? ` · ${fmtEng(p.digital.clk, 'Hz')} Verilog${p.digital.mapped ? `, ${p.digital.mapped.luts} LUT4` : ''}` : ''}`;
     if (mcAgain) setViewMode('mc'); else drawCurrentView();
     return true;
   } catch (err) {
@@ -1092,8 +1100,10 @@ function setViewMode(mode, redraw = true) {
 }
 
 document.querySelectorAll('.vtab').forEach(b => { b.onclick = () => setViewMode(b.dataset.view); });
-presetEl.onchange = () => {
-  deckEl.value = PRESETS[presetEl.value];
+presetEl.onchange = async () => {
+  const name = presetEl.value, text = PRESETS[name] ?? await (await fetch(`./${name}.cir`)).text();   // the buck's Verilog is generated
+  if (presetEl.value !== name) return;
+  deckEl.value = text;
   if (presetEl.value === 'colpitts' && viewMode === 'fft') setViewMode('wave', false);
   runDeck();
 };

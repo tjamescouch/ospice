@@ -1,0 +1,29 @@
+-- A digital voltage-mode controller for a buck converter, one line per register.
+-- sel2rtl compiles it to Verilog (buck.py). One step is one clock, and 256 clocks are one switching period.
+--
+-- The A/D converter samples when soc rises, so v[t-1] is this period's sample while soc[t-1] = 1.
+-- The gains are the best of eight sets tried on viewer/buck.cir's 1 A load step.
+
+T = 1024
+vref = 3.3
+slew = 0.03                      -- soft start: volts per period
+ki = 0.03
+kp = 0.1
+kd = 0.5
+dmax = 0.9
+
+buck(v) = d
+  where c[t: 0..T] = c[t-1] + 1/256 - (c[t-1] > 509/512)               -- the ramp, 0 to 255/256
+        soc[t: 0..T] = 0 * soc[t-1] + (c[t-1] > 509/512)               -- start of conversion
+        r[t: 0..T] = min(r[t-1] + soc[t-1] * slew, vref)               -- the reference, after soft start
+        z[t: 0..T] = z[t-1] + soc[t-1] * (r[t-1] - v[t-1] - z[t-1])    -- the last error
+        i[t: 0..T] = max(0, min(dmax, i[t-1] + soc[t-1] * (ki * (r[t-1] - v[t-1]))))
+        d[t: 0..T] = d[t-1] + soc[t-1] * (max(0, min(dmax, i[t-1] + kp * (r[t-1] - v[t-1]) + kd * (r[t-1] - v[t-1] - z[t-1]))) - d[t-1])
+        gate[t: 0..T] = 0 * gate[t-1] + (d[t-1] > c[t-1])
+        c[0] = 0
+        soc[0] = 0
+        r[0] = 0
+        z[0] = 0
+        i[0] = 0
+        d[0] = 0
+        gate[0] = 0

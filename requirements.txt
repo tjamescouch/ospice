@@ -3,3 +3,4 @@ scipy
 pytest
 selection-calculus
 pytest-xdist
+sel2rtl==0.5.4

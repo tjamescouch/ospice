@@ -396,6 +396,8 @@ def _expand_subckts(
 
 
 def parse_deck(text: str) -> Deck:
+    if re.search(r"(?im)^\s*\.digital\b", text):
+        raise ValueError(".digital decks run in viewer/spice.mjs only: ospice.py has no Verilog kernel")
     raw_lines = text.splitlines()
     title = raw_lines[0].strip() if raw_lines else "untitled"
     valid_starts = ("*", ".", "R", "C", "L", "K", "V", "I", "D", "M", "J", "Q", "E", "G", "F", "H", "X")

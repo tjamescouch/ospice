@@ -16,9 +16,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: sudo apt-get update && sudo apt-get install -y ngspice mesa-vulkan-drivers
+      - run: sudo apt-get update && sudo apt-get install -y ngspice iverilog mesa-vulkan-drivers
       - run: ngspice --version
       - run: pip install -r requirements.txt
+      - run: npm ci && npm run build && git diff --exit-code ../../viewer/owaveform.mjs    # the bundle is what its sources make
+        working-directory: vendor/owaveform
       - run: pytest -n auto -ra
         env:
           OSPICE_SOFTWARE_GPU: 1    # the runner has Chrome but no GPU

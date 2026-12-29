@@ -126,6 +126,51 @@ function parseSourceSpec(rest, params) {
   return {dc, acMag, acPhase, wave};
 }
 
+// .digital, .a2d and .d2a: a Verilog design between .verilog and .endverilog, and its ports (digital.mjs runs it).
+let openDigital = null;
+export const useDigital = open => { openDigital = open; };                      // the page loads the kernel only when a deck needs it
+
+function parsePort(line, params) {
+  const m = line.match(/^\.\w+\s+(\w+)(?:\[(\d+)\])?\s+v\s*\(\s*([^\s,)]+)\s*(?:,\s*([^\s)]+)\s*)?\)(.*)$/i);
+  if (!m) throw new Error(`Expected a port and a node, as in ${line.split(/\s+/)[0]} gate[0] v(g): ${line}`);
+  const more = {};
+  for (const kv of m[5].matchAll(/([A-Za-z_]\w*)\s*=\s*([^\s]+)/g)) more[kv[1].toLowerCase()] = kv[2];
+  const num = (k, d) => (k in more ? parseVal(more[k], params) : d), on = more.on?.match(/^(\w+)(?:\[(\d+)\])?$/);
+  return {port: {name: m[1], bit: m[2] === undefined ? null : Number(m[2])}, node: normNode(m[3]), minus: m[4] ? normNode(m[4]) : '0', num, on: on ? {name: on[1], bit: on[2] === undefined ? null : Number(on[2])} : null, given: more};
+}
+
+function parseDigital(lines, verilog, params) {
+  const out = {a2d: [], d2a: [], verilog};
+  for (const line of lines) {
+    const cmd = line.split(/\s+/)[0].toLowerCase();
+    if (cmd === '.digital') {
+      const opt = Object.fromEntries([...line.matchAll(/(\w+)\s*=\s*([^\s]+)/g)].map(m => [m[1].toLowerCase(), m[2]]));
+      Object.assign(out, {top: line.split(/\s+/)[1], clk: opt.clk ? parseVal(opt.clk, params) : NaN, reset: opt.reset ? parseVal(opt.reset, params) : 2, map: opt.map?.toLowerCase() ?? 'rtl'});
+      if (!(out.clk > 0)) throw new Error('.digital needs clk=<frequency>');
+      if (!['rtl', 'lut4'].includes(out.map)) throw new Error(`.digital map=${out.map}: use rtl or lut4`);
+      continue;
+    }
+    const {num, given, ...p} = parsePort(line, params);
+    if (cmd === '.d2a') {
+      const lo = num('lo', 0), hi = num('hi', 5), rout = num('rout', 50), tr = num('tr', 10e-9), x = num('x', (lo + hi) / 2);
+      if (!(rout > 0 && tr >= 0)) throw new Error(`.d2a needs rout > 0 and tr >= 0: ${line}`);
+      out.d2a.push({...p, lo, hi, rout, tr, x, source: `v#${p.node}`, series: `r#${p.node}`});
+    } else if (p.on) {
+      const bits = num('bits', 10), lo = num('lo', 0), hi = num('hi', 5), shift = num('shift', 0);
+      if (!(bits >= 1 && bits + shift <= 32 && hi > lo)) throw new Error(`.a2d with on= needs hi > lo and at most 32 bits: ${line}`);
+      out.a2d.push({...p, bits, lo, hi, shift});
+    } else {
+      const vth = num('vth', 2.5), vih = num('vih', vth), vil = num('vil', vth);
+      if (vil > vih) throw new Error(`.a2d needs vil <= vih: ${line}`);
+      if ('bits' in given) throw new Error(`.a2d with bits= is a converter, and needs on=<signal> to say when it samples: ${line}`);
+      out.a2d.push({...p, vih, vil});
+    }
+  }
+  if (!out.top) throw new Error('.a2d and .d2a need a .digital line');
+  if (!verilog.trim()) throw new Error('.digital needs its design between .verilog and .endverilog');
+  return out;
+}
+
 const normNode = n => (n.toLowerCase() === '0' || n.toLowerCase() === 'gnd' ? '0' : n.toLowerCase());
 
 function expandSubckts(lines, subckts, prefix = '', nodeMap = {}) {
@@ -175,7 +220,8 @@ function expandSubckts(lines, subckts, prefix = '', nodeMap = {}) {
 }
 
 export function parseDeck(text) {
-  const raw = text.split(/\r?\n/);
+  let verilog = '';
+  const raw = text.replace(/^[ \t]*\.verilog[ \t]*\r?\n([\s\S]*?)^[ \t]*\.endverilog[ \t]*$/gim, (_, body) => { verilog += body; return ''; }).split(/\r?\n/), digitalLines = [];
   const title = (raw[0] || 'untitled').trim();
   const joined = [];
   for (let idx = 0; idx < raw.length; idx++) {
@@ -230,6 +276,7 @@ export function parseDeck(text) {
         const more = parseOptimize(line, tok => parseVal(tok, params), normNode);
         optimize = {parts: [...(optimize?.parts ?? []), ...more.parts], targets: [...(optimize?.targets ?? []), ...more.targets]};
       } else if (cmd === '.mc') mc = parseMc(line, tok => parseVal(tok, params), (card, text) => parseTargets(card, text, tok => parseVal(tok, params), normNode));
+      else if (['.digital', '.a2d', '.d2a'].includes(cmd)) digitalLines.push(line);
       else if (cmd === '.op') analyses.push({kind: 'op', args: []});
       else if (cmd === '.dc' && toks.length >= 5) {
         const a1 = [toks[1].toLowerCase(), parseVal(toks[2], params), parseVal(toks[3], params), parseVal(toks[4], params)];
@@ -289,8 +336,12 @@ export function parseDeck(text) {
   });
 
   const elements = expandSubckts(topLines, subckts).map(parseLine);
+  const digital = digitalLines.length ? parseDigital(digitalLines, verilog, params) : null;
+  // A driver is a source behind its output resistance.
+  for (const {node, source, series, x, rout} of digital?.d2a ?? []) elements.push({kind: 'V', name: source, nodes: [`${node}#drive`, '0'], val: x, dc: x, acMag: 0, acPhase: 0, wave: null}, {kind: 'R', name: series, nodes: [`${node}#drive`, node], val: rout});
+  if (digital && (optimize || mc)) throw new Error('.optimize and .mc do not run with .digital');
   if (!analyses.length) analyses.push({kind: 'op', args: []});
-  return {title, elements, topElements, subckts, models, analyses, params, ic, options, optimize, mc};
+  return {title, elements, topElements, subckts, models, analyses, params, ic, options, optimize, mc, digital};
 }
 
 function pnjlim(vnew, vold, vt, vcrit) {
@@ -767,11 +818,12 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
 
   // .tran with step control by local truncation error; see run_tran in ospice.py.
   // record, a list, receives every accepted step; stops are further times to land on.
-  function runTran(tstep, tstop, {record = null, stops = []} = {}) {
+  function runTran(tstep, tstop, {record = null, stops = [], bridge = null} = {}) {
     const n = Math.max(1, Math.ceil(tstop / tstep - 1e-9)), dt = tstop / n, tiny = 1e-9 * dt, hMin = 1e-6 * dt;
     const fixed = deck.options.step === 'fixed', gear = deck.options.method === 'gear', hMax = fixed ? dt : Math.max(dt, tstop / 50);
     const labels = [...[...nodes, ...internal].map(k => `v(${k})`), ...branchElems.map(e => `i(${e.name})`)];
     const time = Float64Array.from({length: n + 1}, (_, k) => k * dt), out = labels.map(() => new Float64Array(n + 1));
+    bridge?.start();
     let {x, state, kclErr: worst} = solveNR(null, 0, null, null, !!deck.ic && Object.keys(deck.ic).length > 0);
     x.forEach((v, i) => { out[i][0] = v; });
     const qKeys = Object.keys(state).filter(k => k.startsWith('q:') || k.startsWith('phi:'));
@@ -780,9 +832,12 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
     const xMax = labels.map((_, i) => Math.max(i < nNodes ? 1e-6 : 1e-9, Math.abs(x[i])));
     const marks = [...new Set(deck.elements.flatMap(e => waveCorners(e.wave, tstop)).concat(stops))].sort((p, q) => p - q).filter((c, i, all) => c > tiny && c < tstop - tiny && (i === 0 || c - all[i - 1] > 0));
     marks.push(tstop);
+    const later = ts => { for (const c of ts) if (c < tstop - tiny) { marks.push(c); marks.sort((p, q) => p - q); } };
+    if (bridge) later(bridge.begin(x));
     record?.push({t: 0, x});
     let t = 0, next = 1, steps = 0, rejected = 0;
-    for (const mark of marks) {
+    while (marks.length) {
+      let mark = marks.shift();
       if (mark - t <= tiny && mark !== tstop) continue;
       const start = {t, x, state, next}, recorded = record?.length;
       // qs: charge history from the corner on. xs: solution history from the first step after it,
@@ -834,6 +889,17 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
         // Too curved to interpolate: step onto the output instead. Shrinking further would not help,
         // since a current that rings under the trapezoidal rule rings at any step.
         if (errX > 1 && !land && next <= n && next * dt < tNew - tiny) { rejected++; land = true; continue; }
+        if (bridge) {
+          const near = [...(xs.length ? xs.slice(-2) : [{t, y: x}]), {t: tNew, y: xNew}], ts = near.map(p => p.t), d = [];
+          const at = s => (s >= tNew ? xNew : xNew.map((_, i) => newtonPoly(ts, d[i] ??= dividedDiffs(ts, near.map(p => p.y[i])), s)));
+          const stop = bridge.until(t, tNew, at);
+          if (stop !== null && stop < mark - tiny) {        // the design needs the solver at stop: end the step there
+            if (mark < tstop) marks.unshift(mark);
+            mark = Math.max(stop, t);
+            if (marks[marks.length - 1] !== tstop) marks.push(tstop);
+            if (stop < tNew - tiny) { rejected++; land = false; continue; }
+          }
+        }
         land = fixed || errX > 1;
         steps++;
         record?.push({t: tNew, x: xNew, h: hNow, hPrev, first});
@@ -858,8 +924,9 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
         if (hNow === left && !first && grow >= 1) h = Math.min(hMax, Math.max(h, grow * hNow));
         else h = Math.min(hMax, Math.max(hMin, hNow * Math.max(0.5, grow)));
       }
+      if (bridge) later(bridge.land(t, x));
     }
-    return {kind: 'tran', time, traces: Object.fromEntries(labels.map((k, i) => [k, out[i]]).filter(([k]) => !k.includes('#'))), worstKcl: worst, steps, rejected};
+    return {kind: 'tran', time, traces: {...Object.fromEntries(labels.map((k, i) => [k, out[i]]).filter(([k]) => !k.includes('#'))), ...bridge?.traces(time)}, worstKcl: worst, steps, rejected, ...(bridge ? {digital: {changes: bridge.changes, clk: bridge.clk, mapped: bridge.mapped, warnings: bridge.warnings}} : {})};
   }
 
   const packPoint = x => {
@@ -1116,7 +1183,8 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
         }
         results.ac = {kind: 'ac', freq, magDb: named(magDb), phaseDeg: named(phaseDeg), re: named(re), im: named(im), op: results.op.values, worstKcl: opBase.kclErr};
       } else if (kind === 'tran') {
-        results.tran = {...runTran(...args), op: results.op.values};
+        if (deck.digital && !openDigital) throw new Error('this deck needs digital.mjs: call useDigital(openDigital) first');
+        results.tran = {...runTran(...args, {bridge: deck.digital ? openDigital(deck, nodeIdx) : null}), op: results.op.values};
       } else if (kind === 'noise') {
         results.noise = {
           ...computeNoise(opBase.x, JdcBase, ...args),
