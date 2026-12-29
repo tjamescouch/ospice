@@ -38,4 +38,5 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 - **[Example Gallery (`examples/`)](examples/README.md)** — visual gallery of solved SPICE decks with direct `#deck=` oscilloscope links.
 - **[Technical Reference (`docs/REFERENCE.md`)](docs/REFERENCE.md)** — schematic shortcuts, CRT scope controls, `LEVEL=44` MOSFET parameters, `.optimize` / `.mc` / `.digital` syntax, external SPICE corpus methodology, and repository map.
 - **[Implementation Status & Roadmap (`docs/PLAN.md`)](docs/PLAN.md)** — completed stages 1–5, departures, and open work.
+- **[Specification (`owl/product.md`)](owl/product.md)** — product architecture, component contracts, and behavior specs (part of the [omnicompile](https://github.com/tjamescouch/omnicompile) ecosystem).
 - **License**: [MIT](LICENSE).
