@@ -7,6 +7,9 @@ import * as SEL from './devices.sel.mjs';
 const BOLTZMANN_K = 1.380649e-23;
 const Q_ELEM = 1.602176634e-19;
 const TEMP_K = 300.15; // SPICE's default 27 C, for junctions and noise alike
+// .tran step control: truncation error of each charge or flux, and interpolation error of each
+// output, both relative to the largest value that quantity has reached.
+const TRAN_RELTOL = 2e-5, INTERP_RELTOL = 1e-3, Q_FLOOR = 1e-18;
 const VT_NOM = (BOLTZMANN_K * TEMP_K) / Q_ELEM;
 const GMIN_DEFAULT = 1e-12;
 const SUFFIX = {
@@ -78,28 +81,18 @@ function waveCorners(wave, tstop) {
   return out.filter(t => t > 0 && t < tstop);
 }
 
-// Internal time points as [t, restart, output]; see tran_schedule in ospice.py.
-function tranSchedule(corners, tstep, tstop) {
-  const n = Math.max(1, Math.ceil(tstop / tstep - 1e-9)), dt = tstop / n, tiny = 1e-9 * dt;
-  const marks = corners.map(c => [c, false]);
-  for (let k = 1; k <= n; k++) marks.push([k * dt, true]);
-  marks.sort((p, q) => p[0] - q[0] || Number(p[1]) - Number(q[1]));
-  const out = [];
-  let t = 0, h = dt / 256, restart = true;
-  for (const [mark, isOutput] of marks) {
-    if (mark - t <= tiny) {
-      if (isOutput && out.length) out[out.length - 1][2] = true;
-      if (!isOutput) { h = dt / 256; restart = true; }
-      continue;
-    }
-    while (mark - t > tiny) {
-      const tNext = t + h >= mark - tiny ? mark : t + h;
-      out.push([tNext, restart, isOutput && tNext === mark]);
-      t = tNext; h = Math.min(2 * h, dt); restart = false;
-    }
-    if (!isOutput) { h = dt / 256; restart = true; }
-  }
-  return out;
+// Newton's divided differences of samples ys at times ts, highest order first element last.
+function dividedDiffs(ts, ys) {
+  const d = ys.slice();
+  for (let o = 1; o < d.length; o++) for (let i = d.length - 1; i >= o; i--) d[i] = (d[i] - d[i - 1]) / (ts[i] - ts[i - o]);
+  return d;
+}
+
+// The polynomial through (ts, ys) at t.
+function newtonPoly(ts, d, t) {
+  let v = d[d.length - 1];
+  for (let i = d.length - 2; i >= 0; i--) v = v * (t - ts[i]) + d[i];
+  return v;
 }
 
 function parseSourceSpec(rest, params) {
@@ -187,7 +180,7 @@ export function parseDeck(text) {
     if (line.startsWith('+') && joined.length) joined[joined.length - 1] += ' ' + line.slice(1).trim();
     else joined.push(line);
   }
-  const params = {}, models = {}, analyses = [], ic = {}, subckts = {}, topLines = [];
+  const params = {}, models = {}, analyses = [], ic = {}, options = {}, subckts = {}, topLines = [];
   let curSub = null;
   for (const line of joined) {
     if (/^\.subckt\b/i.test(line)) {
@@ -215,6 +208,8 @@ export function parseDeck(text) {
       if (cmd === '.end') break;
       if (cmd === '.param') {
         for (const m of line.slice(6).matchAll(/([A-Za-z_]\w*)\s*=\s*([^\s]+)/g)) params[m[1].toLowerCase()] = parseVal(m[2], params);
+      } else if (cmd === '.option' || cmd === '.options') {
+        for (const m of line.matchAll(/([A-Za-z_]\w*)\s*=\s*([^\s]+)/g)) options[m[1].toLowerCase()] = m[2].toLowerCase();
       } else if (cmd === '.ic') {
         for (const m of line.matchAll(/v\s*\(\s*([^)]+)\s*\)\s*=\s*([^\s]+)/gi)) ic[normNode(m[1].trim())] = parseVal(m[2], params);
       } else if (cmd === '.model') {
@@ -284,7 +279,7 @@ export function parseDeck(text) {
 
   const elements = expandSubckts(topLines, subckts).map(parseLine);
   if (!analyses.length) analyses.push({kind: 'op', args: []});
-  return {title, elements, topElements, subckts, models, analyses, params, ic};
+  return {title, elements, topElements, subckts, models, analyses, params, ic, options};
 }
 
 function solveReal(A, b, transpose = false) {
@@ -764,6 +759,89 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
     return {x, state: r.state, kclErr, it: maxIter};
   }
 
+  // .tran with step control by local truncation error; see run_tran in ospice.py.
+  function runTran(tstep, tstop) {
+    const n = Math.max(1, Math.ceil(tstop / tstep - 1e-9)), dt = tstop / n, tiny = 1e-9 * dt, hMin = 1e-6 * dt;
+    const fixed = deck.options.step === 'fixed', hMax = fixed ? dt : Math.max(dt, tstop / 50);
+    const labels = [...nodes.map(k => `v(${k})`), ...branchElems.map(e => `i(${e.name})`)];
+    const time = Float64Array.from({length: n + 1}, (_, k) => k * dt), out = labels.map(() => new Float64Array(n + 1));
+    let {x, state, kclErr: worst} = solveNR(null, 0, null, null, !!deck.ic && Object.keys(deck.ic).length > 0);
+    x.forEach((v, i) => { out[i][0] = v; });
+    const qKeys = Object.keys(state).filter(k => k.startsWith('q:') || k.startsWith('phi:'));
+    const qMax = qKeys.map(k => Math.max(Q_FLOOR, Math.abs(state[k])));
+    const xMax = labels.map((_, i) => Math.max(i < nNodes ? 1e-6 : 1e-9, Math.abs(x[i])));
+    const marks = [...new Set(deck.elements.flatMap(e => waveCorners(e.wave, tstop)))].sort((p, q) => p - q).filter((c, i, all) => c > tiny && c < tstop - tiny && (i === 0 || c - all[i - 1] > 0));
+    marks.push(tstop);
+    let t = 0, next = 1, steps = 0, rejected = 0;
+    for (const mark of marks) {
+      if (mark - t <= tiny && mark !== tstop) continue;
+      const start = {t, x, state, next};
+      // qs: charge history from the corner on. xs: solution history from the first step after it,
+      // because currents and resistive voltages may jump at the corner itself.
+      let qs = [{t, y: qKeys.map(k => state[k])}], xs = [], h = dt / 256, land = fixed;
+      while (mark - t > tiny) {
+        const end = land && next <= n && next * dt < mark - tiny ? next * dt : mark;
+        const left = end - t, hNow = h >= left - tiny ? left : fixed || h <= left / 2 ? h : left / 2, tNew = hNow === left ? end : t + hNow;
+        const first = qs.length === 1;
+        let r = null;
+        try { r = solveNR(x, tNew, null, {method: first ? 'be' : 'trap', ag0: (first ? 1 : 2) / hNow, prev: state}, false); }
+        catch (e) { if (fixed || hNow <= hMin) throw e; rejected++; h = hNow / 8; continue; }
+        const qNew = qKeys.map(k => r.state[k]), xNew = r.x;
+        // Largest error over its tolerance: charges by local truncation, outputs by interpolation.
+        let errQ = 0, errX = 0;
+        if (!fixed && qs.length >= 2) {
+          const ts = [...qs.map(p => p.t), tNew], c = qs.length === 2 ? (ts[1] - ts[0]) ** 2 : hNow ** 3 / 2;
+          for (let i = 0; i < qKeys.length; i++) {
+            const d = dividedDiffs(ts, [...qs.map(p => p.y[i]), qNew[i]]);
+            errQ = Math.max(errQ, c * Math.abs(d[d.length - 1]) / (TRAN_RELTOL * Math.max(qMax[i], Math.abs(qNew[i]))));
+          }
+        }
+        if (!fixed && xs.length === 3) {
+          const ts = [...xs.map(p => p.t), tNew], c = hNow * hNow / 4 * (tNew - ts[1]);
+          for (let i = 0; i < dim; i++) {
+            const d = dividedDiffs(ts, [...xs.map(p => p.y[i]), xNew[i]]);
+            errX = Math.max(errX, c * Math.abs(d[3]) / (INTERP_RELTOL * Math.max(xMax[i], Math.abs(xNew[i]))));
+          }
+        }
+        const tested = qs.length === 2 ? qs[1].t - qs[0].t : hNow;   // the step the estimate is about
+        if (errQ > 1 && tested > hMin * 1.001) {
+          rejected++;
+          if (qs.length === 2) {            // the Backward-Euler step out of the corner was too long: redo it
+            h = Math.max(hMin, tested * Math.max(0.1, 0.8 / Math.sqrt(errQ)));
+            ({t, x, state, next} = start); qs = [qs[0]]; xs = [];
+          } else h = Math.max(hMin, hNow * Math.max(0.1, 0.8 / Math.cbrt(errQ)));
+          continue;
+        }
+        // Too curved to interpolate: step onto the output instead. Shrinking further would not help,
+        // since a current that rings under the trapezoidal rule rings at any step.
+        if (errX > 1 && !land && next <= n && next * dt < tNew - tiny) { rejected++; land = true; continue; }
+        land = fixed || errX > 1;
+        steps++;
+        // Outputs inside the first step waited for this one: the corner itself is on the wrong side of a jump.
+        if (qs.length === 2) next = start.next;
+        xs = [...xs.slice(-2), {t: tNew, y: xNew}];
+        const pts = xs, ts = pts.map(p => p.t);
+        if (next <= n && next * dt <= tNew + tiny) {
+          const d = labels.map((_, i) => dividedDiffs(ts, pts.map(p => p.y[i])));
+          for (; next <= n && next * dt <= tNew + tiny; next++) {
+            const at = next * dt, exact = Math.abs(at - tNew) <= tiny;
+            for (let i = 0; i < dim; i++) out[i][next] = exact ? xNew[i] : newtonPoly(ts, d[i], at);
+          }
+        }
+        qs = [...qs.slice(-2), {t: tNew, y: qNew}];
+        qNew.forEach((q, i) => { qMax[i] = Math.max(qMax[i], Math.abs(q)); });
+        xNew.forEach((v, i) => { xMax[i] = Math.max(xMax[i], Math.abs(v)); });
+        worst = Math.max(worst, r.kclErr);
+        x = xNew; state = r.state; t = tNew;
+        const grow = fixed || qs.length === 2 ? 2 : Math.min(2, 0.8 / Math.cbrt(Math.max(1e-9, errQ)));
+        // A step cut short by a mark says nothing against the step before it.
+        if (hNow === left && !first && grow >= 1) h = Math.min(hMax, Math.max(h, grow * hNow));
+        else h = Math.min(hMax, Math.max(hMin, hNow * Math.max(0.5, grow)));
+      }
+    }
+    return {kind: 'tran', time, traces: Object.fromEntries(labels.map((k, i) => [k, out[i]])), worstKcl: worst, steps, rejected};
+  }
+
   const packPoint = x => {
     const out = {};
     for (const n of nodes) out[`v(${n})`] = x[nodeIdx[n]];
@@ -1022,24 +1100,7 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
       }
       results.ac = {kind: 'ac', freq, magDb, phaseDeg, re, im, op: results.op.values, worstKcl: opBase.kclErr};
     } else if (kind === 'tran') {
-      const [tstep, tstop] = args;
-      const nSteps = Math.max(1, Math.ceil(tstop / tstep - 1e-9));
-      const hasIc = deck.ic && Object.keys(deck.ic).length > 0;
-      let {x, state, kclErr: worst} = solveNR(null, 0, null, null, hasIc);
-      const time = new Float64Array(nSteps + 1), traces = {};
-      for (const n of nodes) { traces[`v(${n})`] = new Float64Array(nSteps + 1); traces[`v(${n})`][0] = x[nodeIdx[n]]; }
-      for (const el of branchElems) { traces[`i(${el.name})`] = new Float64Array(nSteps + 1); traces[`i(${el.name})`][0] = x[branchIdx[el.name]]; }
-      let s = 0, tPrev = 0;
-      for (const [tNow, restart, isOutput] of tranSchedule(deck.elements.flatMap(e => waveCorners(e.wave, tstop)), tstep, tstop)) {
-        const h = tNow - tPrev;
-        const r = solveNR(x, tNow, null, {method: restart ? 'be' : 'trap', ag0: (restart ? 1 : 2) / h, prev: state}, false);
-        x = r.x; state = r.state; worst = Math.max(worst, r.kclErr); tPrev = tNow;
-        if (!isOutput) continue;
-        time[++s] = tNow;
-        for (const n of nodes) traces[`v(${n})`][s] = x[nodeIdx[n]];
-        for (const el of branchElems) traces[`i(${el.name})`][s] = x[branchIdx[el.name]];
-      }
-      results.tran = {kind: 'tran', time, traces, worstKcl: worst, op: results.op.values};
+      results.tran = {...runTran(...args), op: results.op.values};
     } else if (kind === 'noise') {
       results.noise = {
         ...computeNoise(opBase.x, JdcBase, ...args),
