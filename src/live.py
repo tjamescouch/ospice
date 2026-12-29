@@ -28,6 +28,7 @@ TERMINALS = ["vg", "vd", "vs", "vb"]
 DEVICE_SPECS: list[tuple[str, list[str]]] = [
     ("diode_i_z", ["v", "Is", "nVt", "bv", "ibv", "hasBv", "gmin"]),
     ("diode_g_z", ["v", "Is", "nVt", "bv", "ibv", "hasBv", "gmin"]),
+    ("diode_iv", ["v", "Is", "nVt", "bv", "ibv", "hasBv", "gmin"]),
     ("diode_q", ["v", "Is", "nVt", "tt", "cj0", "phi0", "mj"]),
     ("diode_c", ["v", "Is", "nVt", "tt", "cj0", "phi0", "mj"]),
     ("diode_q_z", ["v", "Is", "nVt", "tt", "cj0", "phi0", "mj", "bv", "ibv", "hasBv"]),
@@ -35,6 +36,7 @@ DEVICE_SPECS: list[tuple[str, list[str]]] = [
     ("diode_all", ["v", "Is", "nVt", "bv", "ibv", "hasBv", "gmin", "ikf", "isr", "vtr", "tt", "cj0", "phi0", "mj"]),
     ("mos_meyer", ["vgs", "vds", "vbs", "vt", "gam", "phi", "cox"]),
     *((n, ["vgs", "vds", "vbs", "vt", "kp", "lam", "gam", "phi"]) for n in ("mos_ids", "mos_gm", "mos_gds", "mos_gmb")),
+    ("mos_channel", ["vgs", "vds", "vbs", "vt", "kp", "lam", "gam", "phi"]),
     ("mos_gn", ["vgs", "vds", "vbs", "vt", "kp", "gam", "phi"]),
     ("jfet_ids", ["vgs", "vds", "vto", "beta", "lam", "gmin"]),
     ("jfet_gm", ["vgs", "vds", "vto", "beta", "lam", "gmin"]),
