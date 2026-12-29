@@ -1,0 +1,186 @@
+"""The EKV-style MOSFET (LEVEL=44) and the Level-1 body effect (PLAN.md 3.1)."""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+import ngspice_oracle
+import ospice
+from test_ngspice import browser_engine, python_engine, worst
+
+ENGINES = {"python": python_engine, "browser": browser_engine}
+both = pytest.mark.parametrize("engine", ENGINES)
+
+VT, PHI, GAM, KP, COX = 0.5, 0.7, 0.4, 2e-4, 3.45e-3
+W, L = 10e-6, 1e-6
+NMOS = f".model mn NMOS(LEVEL=44 VTO={VT} PHI={PHI} GAMMA={GAM} KP={KP} LAMBDA=0.05 ETA=0.02 UCRIT=4e6 COX={COX})"
+ARGS_Q = (VT, PHI, GAM, 0.02, COX * W * L, ospice.VT_NOM)
+
+
+def slope_factor(vg: np.ndarray) -> np.ndarray:
+    """n = dV_G / dV_P of the EKV equations with the bulk at the source."""
+    return 1.0 + 0.5 * GAM / (np.sqrt(vg - VT + PHI + GAM * math.sqrt(PHI) + 0.25 * GAM**2) - 0.5 * GAM)
+
+
+@both
+def test_subthreshold_slope_is_n_times_60_mv_per_decade(engine):
+    # gmin adds 1e-12 A across the drain junction, so the device is wide enough to swamp it.
+    r = ENGINES[engine](f"* slope\nVd d 0 1\nVg g 0 0\nM1 d g 0 0 mn W=10m L=1u\n{NMOS}\n.op\n.dc Vg 0.1 0.25 0.01\n.end")["dc"]
+    vg, i = np.asarray(r[0]), -np.asarray(r[1]["i(vd)"])
+    mid = 0.5 * (vg[1:] + vg[:-1])
+    mv_per_decade = 1e3 * np.diff(vg) / np.diff(np.log10(i))
+    at_300k = mv_per_decade * 300.0 / ospice.TEMP_K
+    n60 = slope_factor(mid) * 1e3 * math.log(10) * ospice.BOLTZMANN_K * 300.0 / ospice.Q_ELEM
+    assert np.all(np.abs(at_300k / n60 - 1.0) < 0.02), (at_300k, n60)
+
+
+@both
+def test_strong_inversion_is_the_square_law_ngspice_computes(engine):
+    """Without body effect, DIBL or velocity saturation the EKV current must reach the Level-1 limit."""
+    deck = "* sat\nVd d 0 5\nVg g 0 2\nM1 d g 0 0 {m} W=10u L=1u\n.model mn44 NMOS(LEVEL=44 VTO=0.5 KP=2e-4 GAMMA=0)\n.model mn1 NMOS(LEVEL=1 VTO=0.5 KP=2e-4)\n.op\n.dc Vg 1.5 3 0.25\n.end"
+    ours = ENGINES[engine](deck.format(m="mn44"))["dc"][1]["i(vd)"]
+    ref = ngspice_oracle.run(deck.format(m="mn1"), vt=ospice.VT_NOM)["dc"]
+    assert np.max(np.abs(np.asarray(ours) / ref["i(vd)"] - 1.0)) < 2e-3
+
+
+def test_sixteen_capacitances_are_the_derivatives_of_four_charges_that_sum_to_zero():
+    fns, rng, h = ospice.device_fns(), np.random.default_rng(3), 1e-5
+    cox = ARGS_Q[4]
+    for v in rng.uniform(-3.0, 3.0, (60, 4)):
+        qc = np.array(fns["ekv_charge"](*v, *ARGS_Q)) / cox
+        assert abs(qc[:4].sum()) < 1e-13
+        C = qc[4:].reshape(4, 4)
+        q = lambda u: np.array(fns["ekv_charge"](*u, *ARGS_Q))[:4] / cox
+        fd = np.stack([(q(v + h * e) - q(v - h * e)) / (2 * h) for e in np.eye(4)], axis=1)
+        assert np.max(np.abs(C - fd)) < 1e-6
+        assert np.max(np.abs(C.sum(axis=0))) < 1e-12, "columns: charge conservation"
+        assert np.max(np.abs(C.sum(axis=1))) < 1e-12, "rows: only voltage differences matter"
+
+
+def pump(cycles: int) -> str:
+    """Two switches move charge from r through a to b; every path off those nodes is a capacitor."""
+    return f"""* charge pump
+Vck ck 0 PULSE(0 2 1n 1n 1n 8n 20n)
+Vp1 p1 0 PULSE(4 0 0.5n 1n 1n 9n 20n)
+Vp2 p2 0 PULSE(0 5 2n 1n 1n 6n 20n)
+Cr r 0 1p
+Cf a ck 0.1p
+Co b 0 1p
+M1 r p1 a 0 mn W=10u L=1u
+M2 a p2 b 0 mn W=10u L=1u
+{NMOS}
+.ic v(r)=1.5 v(a)=1.5 v(b)=0.5
+.op
+.tran {cycles * 20 / 200}n {cycles * 20}n
+.end"""
+
+
+def island_charge(v: dict, k: int) -> float:
+    fns = ospice.device_fns()
+    r, a, b, ck, p1, p2 = (float(np.asarray(v[f"v({n})"])[k]) for n in ("r", "a", "b", "ck", "p1", "p2"))
+    q = 1e-12 * r + 0.1e-12 * (a - ck) + 1e-12 * b
+    for g, d, s in ((p1, r, a), (p2, a, b)):
+        _, qd, qs, *_ = fns["ekv_charge"](g, d, s, 0.0, *ARGS_Q)
+        q += qd + qs
+    return q
+
+
+@pytest.mark.parametrize("engine,cycles", [("browser", 1000), ("python", 25)])
+def test_charge_pump_conserves_charge(engine, cycles):
+    t, v = ENGINES[engine](pump(cycles))["tran"]
+    b = np.asarray(v["v(b)"])
+    assert abs(b[-1] - b[0]) > 0.05, "the pump should move charge"
+    q0 = island_charge(v, 0)
+    drift = max(abs(island_charge(v, k) - q0) for k in range(0, len(t), 20))
+    assert drift < 1e-14, drift
+
+
+def test_thermal_noise_is_nyquist_at_zero_bias_and_shot_noise_in_weak_inversion():
+    deck = "* noise\nVd d 0 {vd}\nVg g 0 {vg}\nM1 d g 0 0 mn W=10u L=1u\n.model mn NMOS(LEVEL=44 VTO=0.5 KP=2e-4 GAMMA=0.4)\n.op\n.end"
+    def bias(vd, vg):
+        c = ospice.MNACircuit(ospice.parse_deck(deck.format(vd=vd, vg=vg)))
+        el = next(e for e in c.deck.elements if e.kind == "M")
+        x = c.solve_nr()[0]
+        i, g = c._mos_channel(el, x)
+        return i, g, c._mos_noise(el, x)
+    for vg in (0.2, 0.6, 2.0):
+        _, g, s = bias(0.0, vg)
+        assert s == pytest.approx(4 * ospice.BOLTZMANN_K * ospice.TEMP_K * g[1], rel=1e-3)
+    i, _, s = bias(1.0, 0.1)
+    assert s == pytest.approx(2 * ospice.Q_ELEM * i, rel=1e-2)
+
+
+EKV_DECKS = {
+    "cmos inverter": """* inv
+Vdd vdd 0 1.8
+Vin in 0 DC 0.85 AC 1 PULSE(0 1.8 1n 0.2n 0.2n 4n 10n)
+M1 out in 0 0 mn W=2u L=0.2u
+M2 out in vdd vdd mp W=5u L=0.2u
+Cl out 0 20f
+.model mn NMOS(LEVEL=44 VTO=0.45 KP=3e-4 GAMMA=0.4 PHI=0.8 LAMBDA=0.1 ETA=0.03 UCRIT=5e6 TOX=4n CGSO=2e-10 CGDO=2e-10)
+.model mp PMOS(LEVEL=44 VTO=-0.45 KP=8e-5 GAMMA=0.5 PHI=0.8 LAMBDA=0.1 ETA=0.03 UCRIT=1.5e7 TOX=4n CGSO=2e-10 CGDO=2e-10)
+.op
+.dc Vin 0 1.8 0.05
+.ac dec 5 1e6 1e11
+.noise v(out) Vin dec 5 1e6 1e10
+.tran 0.1n 20n
+.end""",
+    "source follower with body bias": """* follower
+Vdd vdd 0 3
+Vin in 0 DC 1.8 AC 1 SIN(1.8 0.5 100MEG)
+Vb b 0 -1
+M1 vdd in out b mn W=20u L=1u
+Rs out 0 5k
+Cs out 0 50f
+.model mn NMOS(LEVEL=44 VTO=0.5 KP=2e-4 GAMMA=0.6 PHI=0.7 COX=3e-3)
+.op
+.dc Vb -2 0 0.25
+.ac dec 5 1e6 1e10
+.noise v(out) Vin dec 5 1e6 1e10
+.tran 0.1n 20n
+.end""",
+}
+
+
+@pytest.mark.parametrize("name", EKV_DECKS)
+def test_both_engines_agree_on_ekv_decks(name):
+    js, py = browser_engine(EKV_DECKS[name]), python_engine(EKV_DECKS[name])
+    assert set(js) == set(py) == {"op", "dc", "ac", "noise", "tran"}
+    for kind, (_, traces) in py.items():
+        for k, ref in traces.items():
+            scale = np.max(np.abs(ref)) + 1e-9 if kind == "tran" else np.abs(ref) + (0.0 if kind == "noise" else 1e-6)
+            err = np.max(np.abs(np.asarray(js[kind][1][k]) - ref) / scale)
+            assert err < (ospice.TRAN_RELTOL if kind == "tran" else 1e-6), (kind, k, err)
+
+
+BODY_DECKS = {
+    "NMOS, reverse and forward bulk bias": ("NMOS", 1.0, "Vb b 0 -1", ".dc Vb -3 0.3 0.1"),
+    "PMOS, reverse and forward bulk bias": ("PMOS", -1.0, "Vb b 0 1", ".dc Vb 3 -0.3 -0.1"),
+    "NMOS, drain and source exchanged": ("NMOS", 1.0, "Vb b 0 -1", ".dc Vd -2 2 0.1"),
+}
+
+
+@both
+@pytest.mark.parametrize("name", BODY_DECKS)
+def test_level_1_body_effect_matches_ngspice(name, engine):
+    kind, s, bulk, dc = BODY_DECKS[name]
+    exchanged = "exchanged" in name
+    vb = "Vb b 0 -3" if exchanged else bulk
+    deck = f"""* body effect
+Vd d1 0 {2 * s}
+Vg g1 0 DC {1.8 * s} AC 1 SIN({1.8 * s} {0.3 * s} 1MEG)
+{vb}
+Rd d1 d 5k
+Rs s 0 1k
+Cs s 0 20p
+M1 d g1 s b mm W=20u L=2u
+.model mm {kind}(LEVEL=1 VTO={0.6 * s} KP=1e-4 GAMMA=0.7 PHI=0.65 LAMBDA=0.03 IS=1e-30)
+.op
+{dc}
+.ac dec 5 1e4 1e8
+.tran 2e-8 3e-6
+.end"""
+    ratio, where = worst(ENGINES[engine](deck), ngspice_oracle.run(deck, vt=ospice.VT_NOM))[0]
+    assert ratio < 1.0, where

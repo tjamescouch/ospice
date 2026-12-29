@@ -38,20 +38,26 @@ diode_q_z(v, Is, nVt, tt, cj0, phi0, mj, bv, ibv, hasBv) =
 diode_c_z(v, Is, nVt, tt, cj0, phi0, mj, bv, ibv, hasBv) = '[v] diode_q_z(v, Is, nVt, tt, cj0, phi0, mj, bv, ibv, hasBv)
 
 -- 2. Shichman-Hodges (SPICE Level-1) MOSFET: symmetric under drain-source reversal (vds < 0).
---    Caller passes pol * V_gs, pol * V_ds (pol = +1 NMOS, -1 PMOS).
+--    Caller passes pol * V_gs, pol * V_ds, pol * V_bs (pol = +1 NMOS, -1 PMOS).
 mos_fwd(vgst, vds_pos, kp, lam) =
   (vgst > 0.0) * (
     (vds_pos < vgst)  * kp * (vgst * vds_pos - 0.5 * vds_pos * vds_pos) * (1.0 + lam * vds_pos) +
     (vds_pos >= vgst) * 0.5 * kp * vgst * vgst * (1.0 + lam * vds_pos)
   )
 
-mos_ids(vgs, vds, vt, kp, lam, gmin) =
-  (vds >= 0.0) * mos_fwd(vgs - vt, max(0.0, vds), kp, lam) -
-  (vds <  0.0) * mos_fwd(vgs - vds - vt, max(0.0, 0.0 - vds), kp, lam) +
-  gmin * vds
+-- Body effect: threshold shift for a bulk bias vb from the conducting source. Forward bias
+-- continues along the tangent at zero, as in SPICE.
+mos_vt(vb, vt, gam, phi) =
+  vt + gam * ((vb <= 0.0) * sqrt(phi - min(vb, 0.0)) +
+              (vb >  0.0) * max(0.0, sqrt(phi) - 0.5 * vb / sqrt(phi)) - sqrt(phi))
 
-mos_gm(vgs, vds, vt, kp, lam, gmin)  = '[vgs] mos_ids(vgs, vds, vt, kp, lam, gmin)
-mos_gds(vgs, vds, vt, kp, lam, gmin) = '[vds] mos_ids(vgs, vds, vt, kp, lam, gmin)
+mos_ids(vgs, vds, vbs, vt, kp, lam, gam, phi) =
+  (vds >= 0.0) * mos_fwd(vgs - mos_vt(vbs, vt, gam, phi), max(0.0, vds), kp, lam) -
+  (vds <  0.0) * mos_fwd(vgs - vds - mos_vt(vbs - vds, vt, gam, phi), max(0.0, 0.0 - vds), kp, lam)
+
+mos_gm(vgs, vds, vbs, vt, kp, lam, gam, phi)  = '[vgs] mos_ids(vgs, vds, vbs, vt, kp, lam, gam, phi)
+mos_gds(vgs, vds, vbs, vt, kp, lam, gam, phi) = '[vds] mos_ids(vgs, vds, vbs, vt, kp, lam, gam, phi)
+mos_gmb(vgs, vds, vbs, vt, kp, lam, gam, phi) = '[vbs] mos_ids(vgs, vds, vbs, vt, kp, lam, gam, phi)
 
 -- 3. Shichman-Hodges Junction FET (JFET, NJF / PJF):
 --    Caller passes pol * V_gs, pol * V_ds (pol = +1 NJF with Vto < 0; -1 PJF with pol*Vto < 0).
@@ -94,3 +100,84 @@ bjt_qbe(vbe, vbc, Is, Vt, tf, cje, vje, mje, invVa) =
   tf * bjt_if(vbe, Is, Vt) * bjt_inv_qb(vbc, invVa) + diode_q_dep(vbe, cje, vje, mje)
 bjt_cbe_be(vbe, vbc, Is, Vt, tf, cje, vje, mje, invVa) = '[vbe] bjt_qbe(vbe, vbc, Is, Vt, tf, cje, vje, mje, invVa)
 bjt_cbe_bc(vbe, vbc, Is, Vt, tf, cje, vje, mje, invVa) = '[vbc] bjt_qbe(vbe, vbc, Is, Vt, tf, cje, vje, mje, invVa)
+
+-- 5. EKV-style all-region MOSFET (LEVEL=44). Terminal voltages are already multiplied by pol;
+--    everything depends on differences to the bulk, and source and drain are interchangeable.
+--      phi, gam  surface potential and body-effect coefficient
+--      eta       drain-induced threshold lowering, V per V of |v_ds|
+--      ivc       1 / (critical field * L), 0 for no velocity saturation
+--      cox       total oxide capacitance W * L * C'ox;  ut = kT/q
+soft_abs(x) = sqrt(x * x + 1e-4) - 1e-2
+softplus(u) = max(u, 0.0) + log(1.0 + exp(min(u, 0.0 - u)))
+
+-- Gate drive over flat band, and the same held above zero (below zero the surface accumulates).
+ekv_vgx(vg, vd, vs, vb, vto, phi, gam, eta) = vg - vb - vto + eta * soft_abs(vd - vs) + phi + gam * sqrt(phi)
+ekv_vgp(x) = 0.5 * (x + sqrt(x * x + 1e-3))
+-- Square root of the pinch-off surface potential v_p + phi, and the slope factor n there.
+-- The 0.1 V (about 4 kT/q) keeps n bounded near flat band.
+ekv_sq(vgp, gam) = sqrt(vgp + 0.25 * gam * gam) - 0.5 * gam
+ekv_n(sq, gam) = 1.0 + 0.5 * gam / sqrt(sq * sq + 0.1)
+
+-- Normalized current of one channel end: exp(u) in weak inversion, (u/2)^2 in strong inversion.
+ekv_f(u) = softplus(0.5 * u) ^ 2
+ekv_x(u) = sqrt(0.25 + ekv_f(u))
+
+-- Velocity saturation divides by sqrt(1 + (c (i_f - i_r) / (q_max + 1))^2), which keeps g_ds >= 0.
+ekv_core(uf, ur, c) =
+  di / sqrt(1.0 + (c * di / (0.5 * (xf + xr + sqrt((xf - xr) ^ 2 + 1e-6)) + 0.5)) ^ 2)
+  where di = ekv_f(uf) - ekv_f(ur)
+        xf = ekv_x(uf)
+        xr = ekv_x(ur)
+
+ekv_ids(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut) =
+  2.0 * ekv_n(sq, gam) * beta * ut * ut * ekv_core((vp - (vs - vb)) / ut, (vp - (vd - vb)) / ut, 2.0 * ut * ivc) *
+  (1.0 + lam * soft_abs(vd - vs))
+  where sq = ekv_sq(ekv_vgp(ekv_vgx(vg, vd, vs, vb, vto, phi, gam, eta)), gam)
+        vp = sq * sq - phi
+
+ekv_gg(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut) = '[vg] ekv_ids(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut)
+ekv_gd(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut) = '[vd] ekv_ids(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut)
+ekv_gs(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut) = '[vs] ekv_ids(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut)
+ekv_gb(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut) = '[vb] ekv_ids(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut)
+
+-- Ward-Dutton split of the inversion charge, in units of cox * ut: the share of the end whose
+-- own normalized charge is xa. The two ends add up to the whole channel.
+ekv_share(xa, xb) = 4.0 / 15.0 * (3.0 * xa ^ 3 + 6.0 * xa * xa * xb + 4.0 * xa * xb * xb + 2.0 * xb ^ 3) / (xa + xb) ^ 2 - 0.5
+
+ekv_qd(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) =
+  0.0 - cox * ut * ekv_n(sq, gam) * ekv_share(ekv_x((vp - (vd - vb)) / ut), ekv_x((vp - (vs - vb)) / ut))
+  where sq = ekv_sq(ekv_vgp(ekv_vgx(vg, vd, vs, vb, vto, phi, gam, eta)), gam)
+        vp = sq * sq - phi
+ekv_qs(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) = ekv_qd(vg, vs, vd, vb, vto, phi, gam, eta, cox, ut)
+
+-- Bulk: depletion charge, less what the channel screens, plus accumulation below flat band.
+ekv_qb(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) =
+  0.0 - cox * (gam * sq + ekv_vgx(vg, vd, vs, vb, vto, phi, gam, eta) - vgp) -
+  (n - 1.0) / n * (ekv_qd(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) + ekv_qs(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut))
+  where vgp = ekv_vgp(ekv_vgx(vg, vd, vs, vb, vto, phi, gam, eta))
+        sq = ekv_sq(vgp, gam)
+        n = ekv_n(sq, gam)
+
+-- The gate balances the other three, so the four charges sum to zero by construction.
+ekv_qg(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) = 0.0 - ekv_qd(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) - ekv_qs(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) - ekv_qb(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut)
+
+ekv_cgg(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) = '[vg] ekv_qg(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut)
+ekv_cgd(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) = '[vd] ekv_qg(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut)
+ekv_cgs(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) = '[vs] ekv_qg(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut)
+ekv_cgb(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) = '[vb] ekv_qg(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut)
+ekv_cdg(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) = '[vg] ekv_qd(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut)
+ekv_cdd(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) = '[vd] ekv_qd(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut)
+ekv_cds(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) = '[vs] ekv_qd(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut)
+ekv_cdb(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) = '[vb] ekv_qd(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut)
+ekv_csg(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) = '[vg] ekv_qs(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut)
+ekv_csd(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) = '[vd] ekv_qs(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut)
+ekv_css(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) = '[vs] ekv_qs(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut)
+ekv_csb(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) = '[vb] ekv_qs(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut)
+ekv_cbg(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) = '[vg] ekv_qb(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut)
+ekv_cbd(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) = '[vd] ekv_qb(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut)
+ekv_cbs(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) = '[vs] ekv_qb(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut)
+ekv_cbb(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut) = '[vb] ekv_qb(vg, vd, vs, vb, vto, phi, gam, eta, cox, ut)
+
+-- Channel thermal noise conductance: 4 k T ekv_gn is 2 q I in weak inversion, (8/3) k T g_m in saturation.
+ekv_gn(vg, vd, vs, vb, vto, phi, gam, beta, eta, ut) =
+  0.0 - beta * ut * (ekv_qd(vg, vd, vs, vb, vto, phi, gam, eta, 1.0 / ut, ut) + ekv_qs(vg, vd, vs, vb, vto, phi, gam, eta, 1.0 / ut, ut))

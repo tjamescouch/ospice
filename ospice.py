@@ -16,7 +16,7 @@ import functools
 import math
 import pathlib
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -29,6 +29,11 @@ BOLTZMANN_K = 1.380649e-23
 Q_ELEM = 1.602176634e-19
 TEMP_K = 300.15      # SPICE's default 27 C, for junctions and noise alike
 VT_NOM = BOLTZMANN_K * TEMP_K / Q_ELEM
+# Functions of the same arguments that are always wanted together, compiled as one so they share work.
+BUNDLES = {
+    "ekv_channel": ["ekv_ids", "ekv_gg", "ekv_gd", "ekv_gs", "ekv_gb"],
+    "ekv_charge": [f"ekv_q{a}" for a in "gdsb"] + [f"ekv_c{a}{b}" for a in "gdsb" for b in "gdsb"],  # C_ab = dQ_a / dV_b
+}
 # .tran step control: truncation error of each charge or flux, and interpolation error of each
 # output, both relative to the largest value that quantity has reached.
 TRAN_RELTOL, INTERP_RELTOL, Q_FLOOR = 2e-5, 1e-3, 1e-18
@@ -47,7 +52,8 @@ def device_fns() -> dict[str, Any]:
     prog = sel.Program((HERE / "sel" / "devices.sel").read_text())
     names = [
         "diode_i", "diode_g", "diode_i_z", "diode_g_z", "diode_q", "diode_c", "diode_q_z", "diode_c_z",
-        "mos_ids", "mos_gm", "mos_gds",
+        "mos_ids", "mos_gm", "mos_gds", "mos_gmb",
+        "ekv_gn",
         "jfet_ids", "jfet_gm", "jfet_gds",
         "bjt_ic", "bjt_ib", "bjt_ic_be", "bjt_ic_bc", "bjt_ib_be", "bjt_ib_bc",
         "bjt_qbe", "bjt_cbe_be", "bjt_cbe_bc",
@@ -64,7 +70,16 @@ def device_fns() -> dict[str, Any]:
                 return float(jitted(*map(float, a)))
         return call
 
-    return {n: compiled(n) for n in names}
+    def bundled(members: list[str]):
+        fs = [prog[n] for n in members]
+        jitted = jax.jit(lambda *a: jnp.stack([jnp.asarray(prog.ev.value(f.call(prog.ev, a))) for f in fs]))
+
+        def call(*a: float) -> list[float]:
+            with jax.enable_x64(True):
+                return np.asarray(jitted(*map(float, a))).tolist()
+        return call
+
+    return {n: compiled(n) for n in names} | {n: bundled(m) for n, m in BUNDLES.items()}
 
 
 def ensemble_params(
@@ -514,6 +529,20 @@ def newton_poly(ts: list[float], d: list[np.ndarray], t: float) -> np.ndarray:
     return v
 
 
+EKV_LEVEL = 44.0             # .model LEVEL that selects the EKV-style MOSFET; anything else is Level 1
+EPS_OX = 3.9 * 8.8541878128e-12
+
+
+class MosParams(NamedTuple):
+    pol: float
+    ekv: bool
+    channel: tuple[float, ...]  # model arguments of mos_ids or ekv_ids
+    charge: tuple[float, ...]   # model arguments of ekv_q*, empty without an oxide capacitance
+    cgs: float
+    cgd: float
+    cbd: tuple[float, float, float]
+
+
 class MNACircuit:
     def __init__(self, deck: Deck, gmin: float = GMIN_DEFAULT):
         self.deck = deck
@@ -567,20 +596,48 @@ class MNACircuit:
         has_bv = 1.0 if bv > 0.0 else 0.0
         return Is, n * VT_NOM, tt, cj0, phi0, mj, (bv if bv > 0.0 else 100.0), ibv, has_bv
 
-    def _mos_params(self, el: Element) -> tuple[float, float, float, float, float, float, float]:
+    def _mos_params(self, el: Element) -> MosParams:
         mtype, mp = self.deck.models.get(el.model, ("nmos", {}))
         pol = -1.0 if mtype == "pmos" else 1.0
         vt_raw = mp.get("vto", mp.get("vt0", 0.7 * pol))
         vt = abs(vt_raw) if (pol < 0 and vt_raw < 0) else pol * vt_raw
-        kp_base = mp.get("kp", 1.2e-4)
         w = el.extra.get("w", mp.get("w", 10e-6))
-        l = el.extra.get("l", mp.get("l", 1e-6))
-        kp = kp_base * (w / max(1e-12, l))
+        l = max(1e-12, el.extra.get("l", mp.get("l", 1e-6)))
+        kp = mp.get("kp", 1.2e-4) * (w / l)
         lam = mp.get("lambda", 0.0)
         cgs = mp.get("cgs", 0.0) + mp.get("cgso", 0.0) * w
         cgd = mp.get("cgd", 0.0) + mp.get("cgdo", 0.0) * w
         cbd = (mp.get("cbd", 0.0), mp.get("pb", 0.8), mp.get("mj", 0.5))
-        return pol, vt, kp, lam, cgs, cgd, cbd
+        if mp.get("level", 1.0) != EKV_LEVEL:
+            return MosParams(pol, False, (vt, kp, lam, mp.get("gamma", 0.0), mp.get("phi", 0.6)), (), cgs, cgd, cbd)
+        phi, gam, eta = mp.get("phi", 0.7), mp.get("gamma", 0.5), mp.get("eta", 0.0)
+        cox = mp.get("cox", EPS_OX / mp["tox"] if mp.get("tox", 0.0) > 0.0 else 0.0) * w * l
+        ivc = 1.0 / (mp["ucrit"] * l) if mp.get("ucrit", 0.0) > 0.0 else 0.0
+        return MosParams(pol, True, (vt, phi, gam, kp, lam, eta, ivc, VT_NOM), (vt, phi, gam, eta, cox, VT_NOM) if cox > 0.0 else (), cgs, cgd, cbd)
+
+    def _mos_bias(self, el: Element, x: np.ndarray, pol: float) -> tuple[float, float, float, float]:
+        """pol * (Vg, Vd, Vs, Vb)."""
+        nd, ng, ns, nb = el.nodes
+        return tuple(pol * self.v_node(x, n) for n in (ng, nd, ns, nb))
+
+    def _mos_channel(self, el: Element, x: np.ndarray) -> tuple[float, tuple[float, float, float, float]]:
+        """Drain current and its derivatives by the gate, drain, source and bulk voltages."""
+        m, fns = self._mos_params(el), self.fns
+        vg, vd, vs, vb = v = self._mos_bias(el, x, m.pol)
+        if m.ekv:
+            ids, *g = fns["ekv_channel"](*v, *m.channel)
+            return m.pol * ids, tuple(g)
+        a = (vg - vs, vd - vs, vb - vs, *m.channel)
+        gm, gds, gmb = fns["mos_gm"](*a), fns["mos_gds"](*a), fns["mos_gmb"](*a)
+        return m.pol * fns["mos_ids"](*a), (gm, gds, -(gm + gds + gmb), gmb)
+
+    def _mos_noise(self, el: Element, x: np.ndarray) -> float:
+        """Channel thermal noise density, A^2/Hz."""
+        m = self._mos_params(el)
+        if m.ekv:
+            vt, phi, gam, beta, _, eta, _, ut = m.channel
+            return 4.0 * BOLTZMANN_K * TEMP_K * self.fns["ekv_gn"](*self._mos_bias(el, x, m.pol), vt, phi, gam, beta, eta, ut)
+        return (8.0 / 3.0) * BOLTZMANN_K * TEMP_K * abs(self._mos_channel(el, x)[1][0])
 
     def _jfet_params(self, mname: str) -> tuple[float, float, float, float]:
         mtype, mp = self.deck.models.get(mname, ("njf", {}))
@@ -788,22 +845,18 @@ class MNACircuit:
 
             elif k == "M":
                 nd, ng, ns, nb = el.nodes
-                pol, vt, kp, lam, cgs, cgd, cbd = self._mos_params(el)
-                vgs = pol * (self.v_node(x, ng) - self.v_node(x, ns))
-                vds = pol * (self.v_node(x, nd) - self.v_node(x, ns))
-                ids = pol * fns["mos_ids"](vgs, vds, vt, kp, lam, self.gmin)
-                gm = fns["mos_gm"](vgs, vds, vt, kp, lam, self.gmin)
-                gds = fns["mos_gds"](vgs, vds, vt, kp, lam, self.gmin)
+                pol, _, _, charge, cgs, cgd, cbd = self._mos_params(el)
+                ids, g = self._mos_channel(el, x)
                 add_i(nd, ns, ids)
-                id_i, ig_i, is_i = self.node_idx.get(nd, -1), self.node_idx.get(ng, -1), self.node_idx.get(ns, -1)
-                if id_i >= 0:
-                    J[id_i, id_i] += gds
-                    if ig_i >= 0: J[id_i, ig_i] += gm
-                    if is_i >= 0: J[id_i, is_i] -= (gm + gds)
-                if is_i >= 0:
-                    J[is_i, is_i] += (gm + gds)
-                    if id_i >= 0: J[is_i, id_i] -= gds
-                    if ig_i >= 0: J[is_i, ig_i] -= gm
+                for n in (nd, ns):  # as in SPICE, gmin sits across the two bulk junctions
+                    add_i(nb, n, self.gmin * (self.v_node(x, nb) - self.v_node(x, n)))
+                    self._stamp_g(J, nb, n, self.gmin)
+                for n, gn in zip((ng, nd, ns, nb), g):
+                    self._stamp_gm(J, nd, ns, n, "0", gn)
+                if charge:
+                    qc, at = fns["ekv_charge"](*self._mos_bias(el, x, pol), *charge), (ng, nd, ns, nb)
+                    for i, n in enumerate(at):
+                        stamp_charge(f"{el.name}:q{'gdsb'[i]}", n, "0", pol * qc[i], [(c, "0", qc[4 + 4 * i + j]) for j, c in enumerate(at)])
                 stamp_lin_cap(f"{el.name}:gs", ng, ns, cgs)
                 stamp_lin_cap(f"{el.name}:gd", ng, nd, cgd)
                 if cbd[0] > 0.0:
@@ -985,7 +1038,12 @@ class MNACircuit:
                     self._stamp_g(C_ac, el.nodes[0], el.nodes[1], fns["diode_c_z"](vd, Is, nVt, tt, cj0, phi0, mj, bv, ibv, has_bv))
             elif el.kind == "M":
                 nd, ng, ns, nb = el.nodes
-                pol, _, _, _, cgs, cgd, cbd = self._mos_params(el)
+                pol, _, _, charge, cgs, cgd, cbd = self._mos_params(el)
+                if charge:
+                    qc, at = fns["ekv_charge"](*self._mos_bias(el, x_op, pol), *charge), (ng, nd, ns, nb)
+                    for i, n in enumerate(at):
+                        for j, c in enumerate(at):
+                            self._stamp_gm(C_ac, n, "0", c, "0", qc[4 + 4 * i + j])
                 if cgs > 0: self._stamp_g(C_ac, ng, ns, cgs)
                 if cgd > 0: self._stamp_g(C_ac, ng, nd, cgd)
                 if cbd[0] > 0:
@@ -1060,11 +1118,8 @@ class MNACircuit:
                 id_dc = abs(fns["diode_i_z"](vd, Is, nVt, bv, ibv, has_bv, 0.0))
                 noise_sources.append((el.name, i1, i2, 2.0 * Q_ELEM * id_dc))
             elif el.kind == "M":
-                nd, ng, ns, _ = el.nodes
-                pol, vt, kp, lam, *_ = self._mos_params(el)
-                gm = fns["mos_gm"](pol * (self.v_node(x_op, ng) - self.v_node(x_op, ns)),
-                                   pol * (self.v_node(x_op, nd) - self.v_node(x_op, ns)), vt, kp, lam, 0.0)
-                noise_sources.append((el.name, self.node_idx.get(nd, -1), self.node_idx.get(ns, -1), (8.0 / 3.0) * BOLTZMANN_K * TEMP_K * abs(gm)))
+                nd, _, ns, _ = el.nodes
+                noise_sources.append((el.name, self.node_idx.get(nd, -1), self.node_idx.get(ns, -1), self._mos_noise(el, x_op)))
             elif el.kind == "J":
                 nd, ng, ns = el.nodes
                 pol, vto, beta, lam = self._jfet_params(el.model)

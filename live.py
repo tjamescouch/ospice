@@ -24,6 +24,7 @@ import numpy as np
 
 import ospice
 
+TERMINALS = ["vg", "vd", "vs", "vb"]
 DEVICE_SPECS: list[tuple[str, list[str]]] = [
     ("diode_i", ["v", "Is", "nVt", "gmin"]),
     ("diode_g", ["v", "Is", "nVt", "gmin"]),
@@ -33,9 +34,7 @@ DEVICE_SPECS: list[tuple[str, list[str]]] = [
     ("diode_c", ["v", "Is", "nVt", "tt", "cj0", "phi0", "mj"]),
     ("diode_q_z", ["v", "Is", "nVt", "tt", "cj0", "phi0", "mj", "bv", "ibv", "hasBv"]),
     ("diode_c_z", ["v", "Is", "nVt", "tt", "cj0", "phi0", "mj", "bv", "ibv", "hasBv"]),
-    ("mos_ids", ["vgs", "vds", "vt", "kp", "lam", "gmin"]),
-    ("mos_gm", ["vgs", "vds", "vt", "kp", "lam", "gmin"]),
-    ("mos_gds", ["vgs", "vds", "vt", "kp", "lam", "gmin"]),
+    *((n, ["vgs", "vds", "vbs", "vt", "kp", "lam", "gam", "phi"]) for n in ("mos_ids", "mos_gm", "mos_gds", "mos_gmb")),
     ("jfet_ids", ["vgs", "vds", "vto", "beta", "lam", "gmin"]),
     ("jfet_gm", ["vgs", "vds", "vto", "beta", "lam", "gmin"]),
     ("jfet_gds", ["vgs", "vds", "vto", "beta", "lam", "gmin"]),
@@ -48,6 +47,9 @@ DEVICE_SPECS: list[tuple[str, list[str]]] = [
     ("bjt_qbe", ["vbe", "vbc", "Is", "Vt", "tf", "cje", "vje", "mje", "invVa"]),
     ("bjt_cbe_be", ["vbe", "vbc", "Is", "Vt", "tf", "cje", "vje", "mje", "invVa"]),
     ("bjt_cbe_bc", ["vbe", "vbc", "Is", "Vt", "tf", "cje", "vje", "mje", "invVa"]),
+    ("ekv_channel", [*TERMINALS, "vto", "phi", "gam", "beta", "lam", "eta", "ivc", "ut"]),
+    ("ekv_charge", [*TERMINALS, "vto", "phi", "gam", "eta", "cox", "ut"]),
+    ("ekv_gn", [*TERMINALS, "vto", "phi", "gam", "beta", "eta", "ut"]),
 ]
 
 TABLES = ["Rs", "L_inv", "C1", "C2", "Gload", "Is_m"]
@@ -125,7 +127,7 @@ def _parse_forward_ssa(ir_text: str, param_names: list[str]) -> tuple[list[tuple
     return insns, out_reg
 
 
-def _emit_js_fn(fname: str, params: list[str], insns: list[tuple[str, str, list[str]]], out_reg: str) -> str:
+def _emit_js_fn(fname: str, params: list[str], insns: list[tuple[str, str, list[str]]], outs: list[str], bundle: bool) -> str:
     op_map = {
         "Add": lambda a: f"({a[0]} + {a[1]})",
         "Sub": lambda a: f"({a[0]} - {a[1]})",
@@ -149,11 +151,27 @@ def _emit_js_fn(fname: str, params: list[str], insns: list[tuple[str, str, list[
         "Where": lambda a: f"({a[0]} !== 0 ? {a[1]} : {a[2]})",
         "Select": lambda a: f"({a[0]} !== 0 ? {a[1]} : {a[2]})",
     }
+    # Symbolic derivatives repeat whole subexpressions: compute each once, and only what the result needs.
+    first: dict[tuple[str, ...], str] = {}
+    same: dict[str, str] = {}
+    unique = []
+    for dst, op, args in insns:
+        args = [same.get(a, a) for a in args]
+        same[dst] = first.setdefault((op, *args), dst)
+        if same[dst] == dst:
+            unique.append((dst, op, args))
+    outs = [same.get(r, r) for r in outs]
+    needed, insns = set(outs), []
+    for dst, op, args in reversed(unique):
+        if dst in needed:
+            needed.update(args)
+            insns.append((dst, op, args))
+    insns.reverse()
     lines = [f"export function {fname}({', '.join(params)}) {{"]
     for dst, op, args in insns:
         expr = repr(float(args[0])) if op == "Const" else op_map[op](args)
         lines.append(f"  const {dst} = {expr};")
-    lines.append(f"  return {out_reg};")
+    lines.append(f"  return [{', '.join(outs)}];" if bundle else f"  return {outs[0]};")
     lines.append("}")
     return "\n".join(lines)
 
@@ -169,11 +187,16 @@ def build_devices_js(sel2metal: str, out_file: pathlib.Path) -> None:
         tmp_p = pathlib.Path(tmp)
         for fname, params in DEVICE_SPECS:
             args_sel = ", ".join(f"p_in[{i}]" for i in range(len(params)))
-            (tmp_p / "d.sel").write_text(dev_src + f"\nprobe_val = {fname}({args_sel})\n")
             np.savez(tmp_p / "in.npz", p_in=np.ones(len(params), dtype=np.float64) * 0.25)
-            ir = subprocess.check_output([sel2metal, "ir", tmp_p / "d.sel", "probe_val", "--data", tmp_p / "in.npz"], text=True)
-            insns, out_reg = _parse_forward_ssa(ir, params)
-            blocks.append(_emit_js_fn(fname, params, insns, out_reg))
+            members, insns, outs = ospice.BUNDLES.get(fname, [fname]), [], []
+            for k, member in enumerate(members):
+                (tmp_p / "d.sel").write_text(dev_src + f"\nprobe_val = {member}({args_sel})\n")
+                ir = subprocess.check_output([sel2metal, "ir", tmp_p / "d.sel", "probe_val", "--data", tmp_p / "in.npz"], text=True)
+                body, out_reg = _parse_forward_ssa(ir, params)
+                tag = (lambda r: r) if len(members) == 1 else (lambda r, k=k: re.sub(r"^r(\d+)$", rf"r{k}_\1", r))
+                insns += [(tag(dst), op, args if op == "Const" else [tag(a) for a in args]) for dst, op, args in body]
+                outs.append(tag(out_reg))
+            blocks.append(_emit_js_fn(fname, params, insns, outs, fname in ospice.BUNDLES))
             blocks.append("")
     out_file.parent.mkdir(parents=True, exist_ok=True)
     out_file.write_text("\n".join(blocks))
