@@ -1,4 +1,4 @@
-"""Runs tests/gpu.html in a headless Chrome and returns what it posts back."""
+"""Opens a page of tests/ in a headless Chrome and returns what it posts back."""
 from __future__ import annotations
 
 import http.server
@@ -28,17 +28,19 @@ SOFTWARE = [
 ]
 
 
-def run(jobs: dict, timeout: float = 240) -> dict:
+def run(jobs: dict, timeout: float = 240, page: str = "gpu.html") -> dict:
     if not os.environ.get("OSPICE_SOFTWARE_GPU"):
-        return _run(jobs, timeout, [])
+        return _run(jobs, timeout, [], page)
+    if page != "gpu.html":
+        return _run(jobs, timeout, ["--no-sandbox"], page)
     for flags in SOFTWARE:
-        out = _run(jobs, timeout, ["--no-sandbox", *flags])
+        out = _run(jobs, timeout, ["--no-sandbox", *flags], page)
         if out["adapter"]:
             break
     return out
 
 
-def _run(jobs: dict, timeout: float, extra: list[str]) -> dict:
+def _run(jobs: dict, timeout: float, extra: list[str], page: str) -> dict:
     done, answer = threading.Event(), {}
 
     class Handler(http.server.SimpleHTTPRequestHandler):
@@ -69,7 +71,7 @@ def _run(jobs: dict, timeout: float, extra: list[str]) -> dict:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     flags = ["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-background-timer-throttling", "--enable-unsafe-webgpu", *extra]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
-        chrome = subprocess.Popen([find(), *flags, f"--user-data-dir={home}", f"http://127.0.0.1:{server.server_port}/tests/gpu.html"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        chrome = subprocess.Popen([find(), *flags, f"--user-data-dir={home}", f"http://127.0.0.1:{server.server_port}/tests/{page}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             if not done.wait(timeout):
                 raise TimeoutError("Chrome did not answer")

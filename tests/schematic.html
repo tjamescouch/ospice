@@ -1,0 +1,75 @@
+<!doctype html>
+<meta charset="utf-8"><title>ospice: schematic</title>
+<body style="margin:0;background:#000;color:#fff;font:12px monospace"><div id="box" style="position:relative;width:900px;height:600px"></div>
+<script type="module">
+// Opened by chrome.py. Works the schematic with a mouse and keys, and posts whether each step did what it should.
+import {Schematic} from '/viewer/schematic.mjs';
+import {parseDeck} from '/viewer/spice.mjs';
+const FIRST = `* mouse
+V1 in 0 DC 5
+R1 in out 1k ; mine
+* kept
+C1 out 0 1u
+.op
+.end
+`;
+const box = document.querySelector('#box'), steps = {};
+box.setPointerCapture = box.releasePointerCapture = () => {};                     // made-up pointers cannot be captured
+let text = FIRST, electrical = null, said = '', toggled = '';
+const draw = () => s.show(text, parseDeck(text), null, new Set());
+const s = new Schematic(box, {edit(t, e) { text = t; electrical = e; draw(); }, toggle: k => { toggled = k; }, say: m => { said = m; }});
+const screen = ([x, y]) => { const p = new DOMPoint(x, y).matrixTransform(s.svg.getScreenCTM()); return {clientX: p.x, clientY: p.y}; };
+const send = (type, at) => { const p = screen(at); (document.elementFromPoint(p.clientX, p.clientY) ?? box).dispatchEvent(new (type === 'dblclick' ? MouseEvent : PointerEvent)(type, {...p, bubbles: true, cancelable: true, button: 0, pointerId: 1})); };
+const click = at => { send('pointerdown', at); send('pointerup', at); };
+const drag = (a, b) => { send('pointerdown', a); for (const f of [0.3, 0.7, 1]) send('pointermove', [a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1])]); send('pointerup', b); };
+const key = (k, more = {}) => box.dispatchEvent(new KeyboardEvent('keydown', {key: k, bubbles: true, cancelable: true, ...more}));
+const part = n => s.map.parts.find(p => p.el.name === n), pin = (n, i) => { const p = s.map.pins.find(q => q.el.name === n && q.i === i); return [p.x, p.y]; }, mid = n => [part(n).at.x, part(n).at.y];
+const line = n => text.split('\n').find(l => l.startsWith(n)), plain = () => text.split('\n').filter(l => !l.startsWith('*@')).join('\n');
+try {
+  draw();
+  let was = mid('r1');
+  drag(was, [was[0] + 43, was[1] - 67]);
+  steps['a dragged part lands on the grid'] = mid('r1')[0] === was[0] + 40 && mid('r1')[1] === was[1] - 70;
+  steps['moving changes only the places'] = plain() === FIRST && electrical === false && /^\*@ .*r1=/m.test(text);
+  drag(mid('r1'), mid('c1'));
+  steps['parts do not pile up'] = mid('r1').join() !== mid('c1').join() && plain() === FIRST;
+  click(mid('r1')); key('r');
+  steps['R turns the part'] = part('r1').at.r === 90;
+  key('f');
+  steps['F mirrors it'] = part('r1').at.m === true;
+  send('dblclick', mid('r1'));
+  let input = box.querySelector('input');
+  steps['double-click shows the value'] = input?.value === '1k';
+  input.value = '4.7k'; input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+  steps['the value goes into the line'] = line('R1') === 'R1 in out 4.7k ; mine' && plain() === FIRST.replace('1k', '4.7k') && electrical === true;
+  send('dblclick', mid('r1')); input = box.querySelector('input'); input.value = '9'; input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+  steps['escape leaves it'] = line('R1') === 'R1 in out 4.7k ; mine' && !box.querySelector('input');
+  s.add('R');
+  steps['a new part'] = line('R2') === 'R2 n1 n2 1k';
+  drag(pin('r2', 0), pin('c1', 0));
+  steps['a wire from pin to pin'] = line('R2') === 'R2 out n2 1k';
+  const g = s.map.tags.find(p => p.el.name === 'c1');
+  drag(pin('r2', 1), [g.x + 12 * g.out[0], g.y + 12 * g.out[1]]);
+  steps['a wire to a ground symbol'] = line('R2') === 'R2 out 0 1k';
+  click(pin('r2', 1)); key('Delete');
+  steps['deleting at a pin frees it'] = /^R2 out n\d 1k$/.test(line('R2'));
+  key('g'); click(pin('r2', 1));
+  steps['G grounds a pin'] = line('R2') === 'R2 out 0 1k';
+  drag(pin('r2', 0), [s.map.box[0] - 30, s.map.box[1] - 30]);
+  steps['a wire to nowhere does nothing'] = line('R2') === 'R2 out 0 1k' && /ends on/.test(said);
+  const [x, y] = pin('r1', 0), pick = s.map.pins.find(p => p.el.name === 'r1' && p.i === 0);
+  click([x + 10 * pick.out[0], y + 10 * pick.out[1]]);
+  steps['a click selects a wire'] = s.picked?.wire?.net === 'in';
+  key('Backspace');
+  steps['deleting it cuts the net'] = parseDeck(text).elements.find(e => e.name === 'r1').nodes[0] !== parseDeck(text).elements.find(e => e.name === 'v1').nodes[0];
+  key('z', {metaKey: true});
+  steps['undo'] = line('R1') === 'R1 in out 4.7k ; mine' && line('V1') === 'V1 in 0 DC 5';
+  click(mid('r2')); key('Delete');
+  steps['delete a part'] = plain() === FIRST.replace('1k', '4.7k') && !/r2=/.test(text);
+  for (let i = 0; i < 40 && text !== FIRST; i++) key('z', {ctrlKey: true});
+  steps['undo to the start'] = text === FIRST;
+  box.querySelector('[data-net=out]').dispatchEvent(new MouseEvent('click', {bubbles: true}));
+  steps['a net label toggles its trace'] = toggled === 'v(out)';
+} catch (e) { steps.error = `${e.message} ${e.stack}`; }
+await fetch('/result', {method: 'POST', body: JSON.stringify({steps, text, said})});
+</script>

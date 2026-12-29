@@ -45,7 +45,10 @@ main.wide-schem{grid-template-columns:560px 1fr}
 .pane-bar button{padding:1px 6px;font-size:10px;border-color:#222}
 #deck{width:100%;height:100%;background:#020202;color:#e5e5e5;border:0;outline:0;resize:none;padding:11px 13px;font:11.5px/1.52 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;tab-size:2}
 #bottom-left{display:grid;grid-template-rows:26px 1fr;border-top:1px solid #1c1c1c;min-height:0;background:#000}
-#schem-box{width:100%;height:100%;overflow:hidden;position:relative}
+#schem-pane{display:grid;grid-template-rows:22px 1fr;min-height:0;height:100%}
+#schem-tools{display:flex;gap:3px;align-items:center;padding:0 8px;overflow-x:auto;color:#666;font-size:10px}
+#schem-tools button{padding:0 6px;font-size:10px;border-color:#222;touch-action:none}
+#schem-box{width:100%;height:100%;min-height:0;overflow:hidden;position:relative}
 #op-box,#opt-box{width:100%;height:100%;overflow:auto;padding:8px 12px;font-size:11px;color:#999;display:none}
 #op-box table,#opt-box table{width:100%;border-collapse:collapse;margin-bottom:10px}
 #op-box th,#opt-box th{text-align:left;color:#666;font-weight:500;padding:2px 0;border-bottom:1px solid #222}
@@ -112,7 +115,7 @@ footer{display:flex;align-items:center;justify-content:space-between;padding:0 1
           </div>
           <button id="expandSchemBtn" title="Toggle large schematic pane">EXPAND</button>
         </div>
-        <div id="schem-box"></div>
+        <div id="schem-pane"><div id="schem-tools"></div><div id="schem-box" aria-label="Schematic"></div></div>
         <div id="op-box"></div>
         <div id="opt-box"></div>
       </div>
@@ -152,8 +155,9 @@ footer{display:flex;align-items:center;justify-content:space-between;padding:0 1
 </div>
 
 <script type="module">
-import {simulate, computeFFT} from './spice.mjs';
-import {renderSchematic} from './schematic.mjs';
+import {simulate, computeFFT, parseDeck} from './spice.mjs';
+import {Schematic} from './schematic.mjs';
+import {PALETTE} from './deckedit.mjs';
 import {openDevice, openRun} from './solver.mjs';
 import {setValues, spiceNumber} from './deckedit.mjs';
 
@@ -379,7 +383,7 @@ const fitBtn = document.querySelector('#fitBtn');
 const shareBtn = document.querySelector('#shareBtn');
 const csvBtn = document.querySelector('#csvBtn');
 const ledgerEl = document.querySelector('#ledger');
-const schemBox = document.querySelector('#schem-box');
+const schemBox = document.querySelector('#schem-box'), schemPane = document.querySelector('#schem-pane');
 const opBox = document.querySelector('#op-box');
 const optBox = document.querySelector('#opt-box');
 const tabSchem = document.querySelector('#tabSchem');
@@ -433,23 +437,47 @@ function renderOpAndDevices() {
     <table><tr><th>DEV</th><th style="text-align:right">I</th><th style="text-align:right">P</th><th style="text-align:right">SMALL-SIG</th></tr>${devRows}</table>`;
 }
 
+const HINT = 'Click plot: Cursor A · Shift+Click: Cursor B (Δt, 1/Δt, ΔV) · Wheel: Zoom X · Drag: Pan · Schematic: drag parts, drag pin to pin to wire, double-click a value';
+let ranText = null;                                       // the netlist that currentRes belongs to
+const schematic = new Schematic(schemBox, {
+  edit(text, electrical) {
+    const place = deckEl.scrollTop;
+    if (!electrical && ranText === deckEl.value) ranText = text;                // only comments changed
+    deckEl.value = text; deckEl.scrollTop = place;
+    if (electrical) runDeck();
+    if (electrical ? ranText !== text : true) refreshSchematic();
+  },
+  toggle(sigKey) {
+    if (hiddenSigs.has(sigKey)) hiddenSigs.delete(sigKey); else hiddenSigs.add(sigKey);
+    renderSignalChips(); refreshSchematic(); drawCurrentView();
+  },
+  say: msg => { statusHint.textContent = msg || HINT; },
+});
+statusHint.textContent = HINT;
+// Drawn from the netlist as it stands; voltages only while they belong to it.
 function refreshSchematic() {
-  if (!currentRes) return;
-  renderSchematic(
-    schemBox,
-    currentRes.deck,
-    currentRes.op,
-    hiddenSigs,
-    sigKey => {
-      if (hiddenSigs.has(sigKey)) hiddenSigs.delete(sigKey); else hiddenSigs.add(sigKey);
-      renderSignalChips();
-      refreshSchematic();
-      drawCurrentView();
-    },
-    msg => {
-      statusHint.textContent = msg || 'Click plot: Cursor A · Shift+Click: Cursor B (Δt, 1/Δt, ΔV) · Wheel: Zoom X · Drag: Pan · Click schematic node to probe';
-    },
-  );
+  const text = deckEl.value, fresh = currentRes && ranText === text;
+  let deck = currentRes?.deck;
+  if (!fresh) try { deck = parseDeck(text); } catch { return; }                  // half-typed
+  schematic.show(text, deck, fresh ? currentRes.op : null, hiddenSigs);
+}
+const tools = document.querySelector('#schem-tools');
+for (const kind of PALETTE) {
+  const b = document.createElement('button');
+  b.textContent = kind; b.title = `Add ${kind}: click, or drag onto the schematic`;
+  b.onpointerdown = e => b.setPointerCapture(e.pointerId);
+  b.onpointerup = e => {
+    const r = schemBox.getBoundingClientRect(), inside = e.clientX > r.left && e.clientX < r.right && e.clientY > r.top && e.clientY < r.bottom;
+    if (inside) { const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(schematic.svg.getScreenCTM().inverse()); schematic.add(kind, {x: p.x, y: p.y}); }
+    else if (document.elementFromPoint(e.clientX, e.clientY) === b) schematic.add(kind);
+  };
+  b.onclick = e => { if (e.detail === 0) schematic.add(kind); };                // from the keyboard
+  tools.append(b);
+}
+for (const [name, act, title] of [['GND', 'ground', 'Then click a pin to ground it (G)'], ['ROTATE', 'rotate', 'R'], ['FLIP', 'flip', 'F'], ['DELETE', 'remove', 'Part, wire or pin (Delete)'], ['UNDO', 'undo', '⌘Z in the schematic']]) {
+  const b = document.createElement('button');
+  b.textContent = name; b.title = title; b.onclick = () => schematic[act]();
+  tools.append(b);
 }
 
 function activeTraceList(p) {
@@ -899,9 +927,10 @@ function renderOptimize(text, res) {
 
 // Solve and draw a netlist, or a deck whose parts are already sized.
 function show(deck) {
+  if (typeof deck === 'string') refreshSchematic();        // drawn even if it cannot be solved
   const t0 = performance.now();
   try {
-    currentRes = simulate(deck, undefined, {sized: true});
+    currentRes = simulate(deck, undefined, {sized: true}); ranText = deckEl.value;
     const ms = performance.now() - t0;
     const p = currentRes.primary;
     hiddenSigs.clear();
@@ -1093,9 +1122,9 @@ csvBtn.onclick = () => {
   a.download = 'ospice-traces.csv'; a.click();
 };
 
-for (const [tab, box, shown] of [[tabSchem, schemBox, ''], [tabOp, opBox, 'block'], [tabOpt, optBox, 'block']]) tab.onclick = () => {
+for (const [tab, box, shown] of [[tabSchem, schemPane, ''], [tabOp, opBox, 'block'], [tabOpt, optBox, 'block']]) tab.onclick = () => {
   for (const t of [tabSchem, tabOp, tabOpt]) t.classList.toggle('active', t === tab);
-  for (const b of [schemBox, opBox, optBox]) b.style.display = b === box ? shown : 'none';
+  for (const b of [schemPane, opBox, optBox]) b.style.display = b === box ? shown : 'none';
 };
 expandSchemBtn.onclick = () => {
   const on = leftEl.classList.toggle('schem-focus');
@@ -1105,6 +1134,8 @@ expandSchemBtn.onclick = () => {
 };
 xyX.onchange = xyY.onchange = drawCurrentView;
 mcPresetEl.onchange = () => { if (viewMode === 'mc') startMC(); };
+let typing = 0;
+deckEl.addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(refreshSchematic, 250); });
 deckEl.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); runDeck(); } });
 
 // Plot Mouse Interactions: Cursors A & B, Wheel-Zoom, Drag-Pan
