@@ -21,16 +21,21 @@ diode_g_z(v, Is, nVt, bv, ibv, hasBv, gmin) = '[v] diode_i_z(v, Is, nVt, bv, ibv
 diode_i(v, Is, nVt, gmin) = diode_i_z(v, Is, nVt, 100.0, 0.0, 0.0, gmin)
 diode_g(v, Is, nVt, gmin) = '[v] diode_i(v, Is, nVt, gmin)
 
--- Depletion + transit-time diffusion charge with C^1 continuation above 0.5 * phi0 (SPICE FC = 0.5)
-diode_q_dep(v, cj0, phi0) =
-  2.0 * cj0 * phi0 * (1.0 - s_clamped) + (cj0 / s_half) * dv_hi * (1.0 + 0.5 * dv_hi / phi0)
-  where v_lo      = min(v, 0.5 * phi0)
-        dv_hi     = max(0.0, v - 0.5 * phi0)
-        s_clamped = sqrt(1.0 - v_lo / phi0)
-        s_half    = sqrt(1.0 - 0.5 * phi0 / phi0)
+-- Depletion charge of a junction with grading coefficient mj, plus transit-time diffusion charge.
+-- Above v = 0.5 * phi0 (SPICE FC = 0.5) the capacitance continues along its tangent.
+diode_q_dep(v, cj0, phi0, mj) =
+  cj0 * phi0 / (1.0 - mj) * (1.0 - (1.0 - v_lo / phi0) ^ (1.0 - mj)) +
+  cj0 * 2.0 ^ mj * dv_hi * (1.0 + mj * dv_hi / phi0)
+  where v_lo  = min(v, 0.5 * phi0)
+        dv_hi = max(0.0, v - 0.5 * phi0)
 
-diode_q(v, Is, nVt, tt, cj0, phi0) = tt * Is * (lim_exp(v / nVt) - 1.0) + diode_q_dep(v, cj0, phi0)
-diode_c(v, Is, nVt, tt, cj0, phi0) = '[v] diode_q(v, Is, nVt, tt, cj0, phi0)
+diode_q(v, Is, nVt, tt, cj0, phi0, mj) = tt * Is * (lim_exp(v / nVt) - 1.0) + diode_q_dep(v, cj0, phi0, mj)
+diode_c(v, Is, nVt, tt, cj0, phi0, mj) = '[v] diode_q(v, Is, nVt, tt, cj0, phi0, mj)
+
+-- Diode with breakdown: as in SPICE, the transit-time charge follows the whole junction current.
+diode_q_z(v, Is, nVt, tt, cj0, phi0, mj, bv, ibv, hasBv) =
+  tt * diode_i_z(v, Is, nVt, bv, ibv, hasBv, 0.0) + diode_q_dep(v, cj0, phi0, mj)
+diode_c_z(v, Is, nVt, tt, cj0, phi0, mj, bv, ibv, hasBv) = '[v] diode_q_z(v, Is, nVt, tt, cj0, phi0, mj, bv, ibv, hasBv)
 
 -- 2. Shichman-Hodges (SPICE Level-1) MOSFET: symmetric under drain-source reversal (vds < 0).
 --    Caller passes pol * V_gs, pol * V_ds (pol = +1 NMOS, -1 PMOS).
@@ -64,14 +69,17 @@ jfet_ids(vgs, vds, vto, beta, lam, gmin) =
 jfet_gm(vgs, vds, vto, beta, lam, gmin)  = '[vgs] jfet_ids(vgs, vds, vto, beta, lam, gmin)
 jfet_gds(vgs, vds, vto, beta, lam, gmin) = '[vds] jfet_ids(vgs, vds, vto, beta, lam, gmin)
 
--- 4. Ebers-Moll BJT (transport form) with Early effect (1 + (v_be - v_bc) * invVa)
---    and junction + transit-time charges Q_be(v_be), Q_bc(v_bc).
+-- 4. Ebers-Moll BJT (transport form) with the Gummel-Poon forward Early effect: the base charge
+--    qb = 1 / (1 - v_bc / VAF) divides the transport current and the forward diffusion charge.
+--    gmin sits across each junction.
 bjt_if(vbe, Is, Vt) = Is * (lim_exp(vbe / Vt) - 1.0)
 bjt_ir(vbc, Is, Vt) = Is * (lim_exp(vbc / Vt) - 1.0)
 
+bjt_inv_qb(vbc, invVa) = max(0.2, 1.0 - vbc * invVa)
+
 bjt_ic(vbe, vbc, Is, bf, br, Vt, invVa, gmin) =
-  (bjt_if(vbe, Is, Vt) - bjt_ir(vbc, Is, Vt)) * max(0.2, 1.0 + (vbe - vbc) * invVa) -
-  bjt_ir(vbc, Is, Vt) / br + gmin * (vbe - vbc)
+  (bjt_if(vbe, Is, Vt) - bjt_ir(vbc, Is, Vt)) * bjt_inv_qb(vbc, invVa) -
+  bjt_ir(vbc, Is, Vt) / br - gmin * vbc
 
 bjt_ib(vbe, vbc, Is, bf, br, Vt, invVa, gmin) =
   bjt_if(vbe, Is, Vt) / bf + bjt_ir(vbc, Is, Vt) / br + gmin * (vbe + vbc)
@@ -80,3 +88,9 @@ bjt_ic_be(vbe, vbc, Is, bf, br, Vt, invVa, gmin) = '[vbe] bjt_ic(vbe, vbc, Is, b
 bjt_ic_bc(vbe, vbc, Is, bf, br, Vt, invVa, gmin) = '[vbc] bjt_ic(vbe, vbc, Is, bf, br, Vt, invVa, gmin)
 bjt_ib_be(vbe, vbc, Is, bf, br, Vt, invVa, gmin) = '[vbe] bjt_ib(vbe, vbc, Is, bf, br, Vt, invVa, gmin)
 bjt_ib_bc(vbe, vbc, Is, bf, br, Vt, invVa, gmin) = '[vbc] bjt_ib(vbe, vbc, Is, bf, br, Vt, invVa, gmin)
+
+-- Base-emitter charge. Through qb it depends on v_bc as well, so it has two capacitances.
+bjt_qbe(vbe, vbc, Is, Vt, tf, cje, vje, mje, invVa) =
+  tf * bjt_if(vbe, Is, Vt) * bjt_inv_qb(vbc, invVa) + diode_q_dep(vbe, cje, vje, mje)
+bjt_cbe_be(vbe, vbc, Is, Vt, tf, cje, vje, mje, invVa) = '[vbe] bjt_qbe(vbe, vbc, Is, Vt, tf, cje, vje, mje, invVa)
+bjt_cbe_bc(vbe, vbc, Is, Vt, tf, cje, vje, mje, invVa) = '[vbc] bjt_qbe(vbe, vbc, Is, Vt, tf, cje, vje, mje, invVa)

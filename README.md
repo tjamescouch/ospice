@@ -18,13 +18,14 @@ once in `sel/devices.sel` and SEL differentiates them symbolically (`'[v]`, `'[v
 ```sh
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 SEL2METAL=/path/to/sel2metal .venv/bin/python live.py   # emits viewer/devices.sel.mjs & viewer/live/
-.venv/bin/pytest -s                                     # checks against analytical & variational theory
+brew install ngspice                                    # or apt-get install ngspice; the tests need it on PATH
+.venv/bin/pytest -n auto                                # analytical & variational theory, and 250 decks against ngspice
 .venv/bin/python run.py                                 # serves viewer/ on 127.0.0.1:8766
 ```
 
 ## Capabilities
 
-- **Devices**: `R`, `C`, `L`, `K` (coupled inductors / transformers), `V` & `I` (`DC`, `AC`, `SIN`, `PULSE`, `PWL`), `E` / `G` / `F` / `H` controlled sources, `D` (Shockley + reverse Zener breakdown `BV`/`IBV` + `CJO`/`TT`), `M` (`NMOS`/`PMOS` Level-1 + `CGS`/`CGD`/`CBD`), `J` (`NJF`/`PJF` JFET), `Q` (`NPN`/`PNP` Ebers–Moll + Early effect `VAF` + `CJE`/`CJC`/`TF`/`TR`), `.subckt` / `.ends` + `X` hierarchy, `.param`, and `.ic` initial conditions.
+- **Devices**: `R`, `C`, `L`, `K` (coupled inductors / transformers), `V` & `I` (`DC`, `AC`, `SIN`, `PULSE`, `PWL`), `E` / `G` / `F` / `H` controlled sources, `D` (Shockley + reverse Zener breakdown `BV`/`IBV` + `CJO`/`VJ`/`M`/`TT`), `M` (`NMOS`/`PMOS` Level-1 + `CGS`/`CGD`/`CBD` with `PB`/`MJ`), `J` (`NJF`/`PJF` JFET), `Q` (`NPN`/`PNP` Ebers–Moll + Early effect `VAF` + `CJE`/`VJE`/`MJE`/`CJC`/`VJC`/`MJC`/`TF`/`TR`), `.subckt` / `.ends` + `X` hierarchy, `.param`, and `.ic` initial conditions.
 - **Analyses**: `.op` (with per-device power and small-signal `gm`/`gds` table), `.dc` (1D transfer curves and 2D nested transistor curve-tracer families), `.ac` (Bode magnitude, phase, `-3 dB` bandwidth, unity-gain frequency, and phase margin), `.tran` (Trapezoidal + `pnjlim` with KCL residual checking at every step), `.noise` (adjoint Johnson thermal + shot noise spectral density and integrated $\text{V}_{\text{rms}}$, checked against $kT/C$), and `.sens` (exact adjoint normalized sensitivities $p\,\partial V/\partial p$).
 - **Workbench**: live auto-layout IEEE SVG schematic with click-to-probe node pills, dual measurement cursors (`A` & `B`, $\Delta t$, $1/\Delta t$, $\Delta V$), wheel zoom & pan, Cooley–Tukey FFT harmonic spectrum & THD%, X–Y Lissajous phase portraits, `#deck=` share links, CSV export, and a 2,048-circuit WebGPU `.sel` Monte Carlo phosphor density cloud.
 
@@ -39,3 +40,28 @@ SEL2METAL=/path/to/sel2metal .venv/bin/python live.py   # emits viewer/devices.s
 | `live.py` | compiles `sel/` to `viewer/devices.sel.mjs` and `viewer/live/*.wgsl` |
 | `viewer/schematic.mjs` | auto-layout monochrome IEEE SVG schematic with click-to-probe nodes |
 | `viewer/index.html` | zero-dependency monochrome SPICE workbench and WebGPU phosphor ensemble viewer |
+| `tests/ngspice_oracle.py`, `tests/fuzz_decks.py` | batch ngspice runner and the seeded 250-deck generator behind `tests/test_ngspice.py` |
+
+## What ngspice checks
+
+`tests/test_ngspice.py` solves 250 seeded decks with ngspice and with both engines (`ospice.py`
+and `viewer/spice.mjs`). Seven circuit families (ladders with controlled sources, diode/Zener
+clippers, MOS stages, CMOS chains, bipolar amplifiers, JFET followers, coupled inductors) cycle
+through `.dc`, `.ac`, `.tran` and `.noise`; every deck also solves `.op`.
+
+| Analysis | Limit at every point |
+| --- | --- |
+| `.op` `.dc` `.ac` | `1e-6` relative, `1e-9` floor |
+| `.noise` | `1e-6` relative, no floor (densities are themselves near `1e-9`) |
+| `.tran` | `5e-3` of the trace's largest magnitude |
+
+**Known misses.** 15 of the 62 `.tran` decks exceed `5e-3` on both engines. ospice integrates on
+the deck's output step, and there that step is too coarse. They run as strict expected failures
+(`TRAN_STEP_TOO_COARSE`), so a fix has to remove them from the list.
+
+Both simulators are set to the same `kT/q`: ngspice uses the 2014 CODATA constants, ospice the
+2018 ones. ngspice's tolerances are tightened so its own error is small.
+
+The corpus does not cover: MOS body effect, `CBS` and bulk junction current (each bulk is tied to
+its source), `PULSE` with zero rise or fall time, `.ic`, `.subckt`, `.sens`, temperatures other
+than 27 C, or circuits that oscillate on their own. The WebGPU ensemble is checked separately.

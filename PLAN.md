@@ -21,6 +21,7 @@ Written 2026-12-28. Lists what is built on `feat/workbench-schematic-and-adjoint
 - **1.1** Install `ngspice` (`apt-get install -y ngspice` on Ubuntu CI, `brew install ngspice` locally) and add `tests/ngspice_oracle.py` that runs `ngspice -b -r rawfile.raw` in batch binary mode and parses the rawfile vectors.
 - **1.2** Build a seeded 250-circuit differential fuzz generator (`tests/fuzz_decks.py`) covering passive ladders, multi-diode/Zener clippers, NMOS/PMOS/CMOS stages, NPN/PNP amplifiers, JFET followers, and coupled `K` transformers across `.op`, `.dc`, `.ac`, `.tran`, and `.noise`.
 - **Done when**: all 250 seeded decks agree with `ngspice` within `< 1e-6` relative (`1e-9 V` floor) on `.op`/`.dc`/`.ac`/`.noise` and `< 5e-3` on `.tran`, and run in `.github/workflows/ci.yml`.
+- **Status**: 1.1 and 1.2 built; both engines are checked. All `.op`/`.dc`/`.ac`/`.noise` decks pass. 15 of 62 `.tran` decks miss `5e-3` because the fixed output step is too coarse; they run as strict expected failures until 2.1 lands.
 
 ### 2. Adaptive LTE Timestep Control, Gear-2 Stiff Integration & Sparse LU
 `ospice.py` and `viewer/spice.mjs` currently step `.tran` on a fixed `dt` using Backward-Euler startup + Trapezoidal integration and dense Gaussian elimination (`O(N^3)`).

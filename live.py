@@ -3,7 +3,7 @@
     SEL2METAL=/path/to/sel2metal python live.py
 
 Writes:
-  1. viewer/devices.sel.mjs — all 13 nonlinear device & symbolic-derivative functions
+  1. viewer/devices.sel.mjs — all nonlinear device & symbolic-derivative functions
      from sel/devices.sel lowered through sel2metal's C++20 SSA autodiff IR and checked
      against SEL's float64 evaluator on 250 random operating points.
   2. viewer/live/<run>/ — WebGPU WGSL compute shaders + plans compiled from
@@ -29,8 +29,10 @@ DEVICE_SPECS: list[tuple[str, list[str]]] = [
     ("diode_g", ["v", "Is", "nVt", "gmin"]),
     ("diode_i_z", ["v", "Is", "nVt", "bv", "ibv", "hasBv", "gmin"]),
     ("diode_g_z", ["v", "Is", "nVt", "bv", "ibv", "hasBv", "gmin"]),
-    ("diode_q", ["v", "Is", "nVt", "tt", "cj0", "phi0"]),
-    ("diode_c", ["v", "Is", "nVt", "tt", "cj0", "phi0"]),
+    ("diode_q", ["v", "Is", "nVt", "tt", "cj0", "phi0", "mj"]),
+    ("diode_c", ["v", "Is", "nVt", "tt", "cj0", "phi0", "mj"]),
+    ("diode_q_z", ["v", "Is", "nVt", "tt", "cj0", "phi0", "mj", "bv", "ibv", "hasBv"]),
+    ("diode_c_z", ["v", "Is", "nVt", "tt", "cj0", "phi0", "mj", "bv", "ibv", "hasBv"]),
     ("mos_ids", ["vgs", "vds", "vt", "kp", "lam", "gmin"]),
     ("mos_gm", ["vgs", "vds", "vt", "kp", "lam", "gmin"]),
     ("mos_gds", ["vgs", "vds", "vt", "kp", "lam", "gmin"]),
@@ -43,6 +45,9 @@ DEVICE_SPECS: list[tuple[str, list[str]]] = [
     ("bjt_ic_bc", ["vbe", "vbc", "Is", "bf", "br", "Vt", "invVa", "gmin"]),
     ("bjt_ib_be", ["vbe", "vbc", "Is", "bf", "br", "Vt", "invVa", "gmin"]),
     ("bjt_ib_bc", ["vbe", "vbc", "Is", "bf", "br", "Vt", "invVa", "gmin"]),
+    ("bjt_qbe", ["vbe", "vbc", "Is", "Vt", "tf", "cje", "vje", "mje", "invVa"]),
+    ("bjt_cbe_be", ["vbe", "vbc", "Is", "Vt", "tf", "cje", "vje", "mje", "invVa"]),
+    ("bjt_cbe_bc", ["vbe", "vbc", "Is", "Vt", "tf", "cje", "vje", "mje", "invVa"]),
 ]
 
 TABLES = ["Rs", "L_inv", "C1", "C2", "Gload", "Is_m"]
