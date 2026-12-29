@@ -35,6 +35,7 @@ NO_BREAKDOWN = (100.0, 0.0, 0.0)  # bv, ibv, hasBv for diode_i_z
 # Functions of the same arguments that are always wanted together, compiled as one so they share work.
 BUNDLES = {
     "diode_all": ["diode_id", "diode_gd", "diode_qd", "diode_cd"],
+    "mos_channel": ["mos_ids", "mos_gm", "mos_gds", "mos_gmb"],
     "mos_meyer": ["mos_cgs", "mos_cgd", "mos_cgb"],
     "bjt_currents": ["bjt_ic", "bjt_ib", "bjt_ic_be", "bjt_ic_bc", "bjt_ib_be", "bjt_ib_bc"],
     "bjt_base_charge": ["bjt_qbe", "bjt_cbe_be", "bjt_cbe_bc"],
@@ -68,20 +69,21 @@ def device_fns() -> dict[str, Any]:
         # prog.fn(name) interprets the expression on every call (5 ms for a BJT derivative);
         # tracing the same SEL function once through jax.jit brings that to microseconds.
         f = prog[name]
-        jitted = jax.jit(lambda *a: jnp.asarray(prog.ev.value(f.call(prog.ev, a))))
+        # The arguments go in as one array: JAX takes far longer to accept a dozen separate numbers.
+        jitted = jax.jit(lambda a: jnp.asarray(prog.ev.value(f.call(prog.ev, tuple(a)))))
 
         def call(*a: float) -> float:
             with jax.enable_x64(True):
-                return float(jitted(*map(float, a)))
+                return float(jitted(np.array(a, dtype=np.float64)))
         return call
 
     def bundled(members: list[str]):
         fs = [prog[n] for n in members]
-        jitted = jax.jit(lambda *a: jnp.stack([jnp.asarray(prog.ev.value(f.call(prog.ev, a))) for f in fs]))
+        jitted = jax.jit(lambda a: jnp.stack([jnp.asarray(prog.ev.value(f.call(prog.ev, tuple(a)))) for f in fs]))
 
         def call(*a: float) -> list[float]:
             with jax.enable_x64(True):
-                return np.asarray(jitted(*map(float, a))).tolist()
+                return np.asarray(jitted(np.array(a, dtype=np.float64))).tolist()
         return call
 
     return {n: compiled(n) for n in names} | {n: bundled(m) for n, m in BUNDLES.items()}
@@ -811,8 +813,8 @@ class MNACircuit:
             ids, *g = fns["ekv_channel"](*v, *m.channel)
             return m.pol * ids, tuple(g)
         a = (vg - vs, vd - vs, vb - vs, *m.channel)
-        gm, gds, gmb = fns["mos_gm"](*a), fns["mos_gds"](*a), fns["mos_gmb"](*a)
-        return m.pol * fns["mos_ids"](*a), (gm, gds, -(gm + gds + gmb), gmb)
+        ids, gm, gds, gmb = fns["mos_channel"](*a)
+        return m.pol * ids, (gm, gds, -(gm + gds + gmb), gmb)
 
     def _flicker(self, el: Element, current: float) -> tuple[float, float]:
         """Flicker noise as (a, b): density a / f^b in A^2/Hz, from the model's KF and AF."""
