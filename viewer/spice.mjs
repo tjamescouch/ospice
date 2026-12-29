@@ -3,6 +3,7 @@
 // compiled directly from sel/devices.sel via `sel2metal ir`.
 
 import * as SEL from './devices.sel.mjs';
+import {Accumulator, Pattern, SparseLU} from './sparse.mjs';
 
 const BOLTZMANN_K = 1.380649e-23;
 const Q_ELEM = 1.602176634e-19;
@@ -282,81 +283,6 @@ export function parseDeck(text) {
   return {title, elements, topElements, subckts, models, analyses, params, ic, options};
 }
 
-function solveReal(A, b, transpose = false) {
-  const n = b.length, M = new Float64Array(n * n);
-  if (transpose) {
-    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) M[i * n + j] = A[j * n + i];
-  } else M.set(A);
-  const rhs = Float64Array.from(b);
-  for (let k = 0; k < n; k++) {
-    let piv = k, best = Math.abs(M[k * n + k]);
-    for (let i = k + 1; i < n; i++) { const v = Math.abs(M[i * n + k]); if (v > best) { best = v; piv = i; } }
-    if (piv !== k) {
-      for (let j = k; j < n; j++) { const t = M[k * n + j]; M[k * n + j] = M[piv * n + j]; M[piv * n + j] = t; }
-      const tr = rhs[k]; rhs[k] = rhs[piv]; rhs[piv] = tr;
-    }
-    const diag = M[k * n + k] || 1e-30;
-    for (let i = k + 1; i < n; i++) {
-      const f = M[i * n + k] / diag;
-      if (f === 0) continue;
-      for (let j = k + 1; j < n; j++) M[i * n + j] -= f * M[k * n + j];
-      rhs[i] -= f * rhs[k];
-    }
-  }
-  const x = new Float64Array(n);
-  for (let i = n - 1; i >= 0; i--) {
-    let s = rhs[i];
-    for (let j = i + 1; j < n; j++) s -= M[i * n + j] * x[j];
-    x[i] = s / (M[i * n + i] || 1e-30);
-  }
-  return x;
-}
-
-function solveComplex(Ar, Ai, br, bi, transpose = false) {
-  const n = br.length, Mr = new Float64Array(n * n), Mi = new Float64Array(n * n);
-  if (transpose) {
-    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { Mr[i * n + j] = Ar[j * n + i]; Mi[i * n + j] = Ai[j * n + i]; }
-  } else { Mr.set(Ar); Mi.set(Ai); }
-  const rr = Float64Array.from(br), ri = Float64Array.from(bi);
-  for (let k = 0; k < n; k++) {
-    let piv = k, best = Math.hypot(Mr[k * n + k], Mi[k * n + k]);
-    for (let i = k + 1; i < n; i++) { const v = Math.hypot(Mr[i * n + k], Mi[i * n + k]); if (v > best) { best = v; piv = i; } }
-    if (piv !== k) {
-      for (let j = k; j < n; j++) {
-        let t = Mr[k * n + j]; Mr[k * n + j] = Mr[piv * n + j]; Mr[piv * n + j] = t;
-        t = Mi[k * n + j]; Mi[k * n + j] = Mi[piv * n + j]; Mi[piv * n + j] = t;
-      }
-      let t = rr[k]; rr[k] = rr[piv]; rr[piv] = t;
-      t = ri[k]; ri[k] = ri[piv]; ri[piv] = t;
-    }
-    const dr = Mr[k * n + k], di = Mi[k * n + k], den = dr * dr + di * di || 1e-30;
-    for (let i = k + 1; i < n; i++) {
-      const nr = Mr[i * n + k], ni = Mi[i * n + k];
-      if (nr === 0 && ni === 0) continue;
-      const fr = (nr * dr + ni * di) / den, fi = (ni * dr - nr * di) / den;
-      for (let j = k + 1; j < n; j++) {
-        const jr = Mr[k * n + j], ji = Mi[k * n + j];
-        Mr[i * n + j] -= fr * jr - fi * ji;
-        Mi[i * n + j] -= fr * ji + fi * jr;
-      }
-      rr[i] -= fr * rr[k] - fi * ri[k];
-      ri[i] -= fr * ri[k] + fi * rr[k];
-    }
-  }
-  const xr = new Float64Array(n), xi = new Float64Array(n);
-  for (let i = n - 1; i >= 0; i--) {
-    let sr = rr[i], si = ri[i];
-    for (let j = i + 1; j < n; j++) {
-      sr -= Mr[i * n + j] * xr[j] - Mi[i * n + j] * xi[j];
-      si -= Mr[i * n + j] * xi[j] + Mi[i * n + j] * xr[j];
-    }
-    const dr = Mr[i * n + i], di = Mi[i * n + i], den = dr * dr + di * di || 1e-30;
-    xr[i] = (sr * dr + si * di) / den;
-    xi[i] = (si * dr - sr * di) / den;
-  }
-  return [xr, xi];
-}
-
 function pnjlim(vnew, vold, vt, vcrit) {
   if (vnew > vcrit && Math.abs(vnew - vold) > 2 * vt) {
     if (vold > 0) {
@@ -451,8 +377,7 @@ function freqGrid(kind, pts, fstart, fstop) {
 
 export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
   const deck = typeof deckOrText === 'string' ? parseDeck(deckOrText) : deckOrText;
-  const nodes = [];
-  for (const el of deck.elements) for (const n of el.nodes) if (n !== '0' && !nodes.includes(n)) nodes.push(n);
+  const nodes = [...new Set(deck.elements.flatMap(el => el.nodes))].filter(n => n !== '0');
   const nodeIdx = Object.fromEntries(nodes.map((n, i) => [n, i]));
   const nNodes = nodes.length;
   const branchElems = deck.elements.filter(e => 'VLEH'.includes(e.kind));
@@ -461,13 +386,16 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
   const couplings = deck.elements.filter(e => e.kind === 'K');
   const dim = nNodes + branchElems.length;
 
+  // Every matrix here shares one sparsity pattern, so one pivot order serves every solve until a pivot gets too small.
+  const pattern = new Pattern(dim), jac = new Accumulator(pattern), lu = new SparseLU(pattern);
+  const memo = fn => { const seen = new Map(); return key => { let v = seen.get(key); if (!v) seen.set(key, v = fn(key)); return v; }; };
   const vNode = (x, n) => (n === '0' ? 0 : x[nodeIdx[n]]);
-  const diodeParams = mname => {
+  const diodeParams = memo(mname => {
     const mp = deck.models[mname]?.params || {};
     const bv = mp.bv ?? 0;
     return [mp.is ?? 1e-14, (mp.n ?? 1) * VT_NOM, mp.tt ?? 0, mp.cjo ?? mp.cj0 ?? 0, mp.vj ?? mp.pb ?? 1, mp.m ?? mp.mj ?? 0.5, bv > 0 ? bv : 100, mp.ibv ?? 1e-3, bv > 0 ? 1 : 0];
-  };
-  const mosParams = el => {
+  });
+  const mosParams = memo(el => {
     const m = deck.models[el.model] || {type: 'nmos', params: {}};
     const pol = m.type === 'pmos' ? -1 : 1, mp = m.params;
     const vtRaw = mp.vto ?? mp.vt0 ?? 0.7 * pol;
@@ -475,48 +403,48 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
     const w = el.extra?.w ?? mp.w ?? 10e-6, l = el.extra?.l ?? mp.l ?? 1e-6;
     const cgs = (mp.cgs ?? 0) + (mp.cgso ?? 0) * w, cgd = (mp.cgd ?? 0) + (mp.cgdo ?? 0) * w, cbd = [mp.cbd ?? 0, mp.pb ?? 0.8, mp.mj ?? 0.5];
     return [pol, vt, (mp.kp ?? 1.2e-4) * (w / Math.max(1e-12, l)), mp.lambda ?? 0, cgs, cgd, cbd];
-  };
-  const jfetParams = mname => {
+  });
+  const jfetParams = memo(mname => {
     const m = deck.models[mname] || {type: 'njf', params: {}};
     const pol = m.type === 'pjf' ? -1 : 1, mp = m.params;
     // SPICE: a negative VTO means depletion for NJF and PJF alike
     return [pol, mp.vto ?? mp.vt0 ?? -2, mp.beta ?? 1e-4, mp.lambda ?? 0];
-  };
+  });
   // The two gate junctions as [gate, other terminal, IS, zero-bias capacitance, PB].
-  const jfetGate = el => {
+  const jfetGate = memo(el => {
     const [nd, ng, ns] = el.nodes, mp = deck.models[el.model]?.params || {};
     return [[ng, ns, mp.is ?? 1e-14, mp.cgs ?? 0, mp.pb ?? 1], [ng, nd, mp.is ?? 1e-14, mp.cgd ?? 0, mp.pb ?? 1]];
-  };
-  const bjtParams = mname => {
+  });
+  const bjtParams = memo(mname => {
     const m = deck.models[mname] || {type: 'npn', params: {}};
     const pol = m.type === 'pnp' ? -1 : 1, mp = m.params;
     const va = mp.vaf ?? mp.va ?? 0;
     const invVa = va > 0 ? 1 / va : 0;
     const be = [mp.tf ?? 0, mp.cje ?? 0, mp.vje ?? 0.75, mp.mje ?? 0.33, invVa], bc = [mp.tr ?? 0, mp.cjc ?? 0, mp.vjc ?? 0.75, mp.mjc ?? 0.33];
     return [pol, mp.is ?? 1e-15, mp.bf ?? 100, mp.br ?? 1, invVa, be, bc];
-  };
+  });
 
   // Current g * (v(c1) - v(c2)) flowing from n1 to n2.
   const stampGm = (J, n1, n2, c1, c2, g) => {
     for (const [n, sn] of [[n1, 1], [n2, -1]]) for (const [c, sc] of [[c1, 1], [c2, -1]]) {
-      if (n !== '0' && c !== '0') J[nodeIdx[n] * dim + nodeIdx[c]] += sn * sc * g;
+      if (n !== '0' && c !== '0') J.add(nodeIdx[n], nodeIdx[c], sn * sc * g);
     }
   };
 
   function evalFJ(x, t = null, dcOverrides = null, tranCtx = null, applyIc = false) {
-    const f = new Float64Array(dim), J = new Float64Array(dim * dim), state = {};
-    for (let i = 0; i < nNodes; i++) { f[i] += gmin * x[i]; J[i * dim + i] += gmin; }
+    const f = new Float64Array(dim), J = jac.clear(), state = {};
+    for (let i = 0; i < nNodes; i++) { f[i] += gmin * x[i]; J.add(i, i, gmin); }
     if (applyIc && deck.ic) {
       const gIc = 1e6;
       for (const [nic, vic] of Object.entries(deck.ic)) {
-        if (nic in nodeIdx) { const ii = nodeIdx[nic]; f[ii] += gIc * (x[ii] - vic); J[ii * dim + ii] += gIc; }
+        if (nic in nodeIdx) { const ii = nodeIdx[nic]; f[ii] += gIc * (x[ii] - vic); J.add(ii, ii, gIc); }
       }
     }
     const stampG = (n1, n2, g) => {
       const i1 = nodeIdx[n1] ?? -1, i2 = nodeIdx[n2] ?? -1;
-      if (i1 >= 0) J[i1 * dim + i1] += g;
-      if (i2 >= 0) J[i2 * dim + i2] += g;
-      if (i1 >= 0 && i2 >= 0) { J[i1 * dim + i2] -= g; J[i2 * dim + i1] -= g; }
+      if (i1 >= 0) J.add(i1, i1, g);
+      if (i2 >= 0) J.add(i2, i2, g);
+      if (i1 >= 0 && i2 >= 0) { J.add(i1, i2, -g); J.add(i2, i1, -g); }
     };
     const addI = (n1, n2, cur) => {
       const i1 = nodeIdx[n1] ?? -1, i2 = nodeIdx[n2] ?? -1;
@@ -564,38 +492,38 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
         const bi = branchIdx[el.name], i1 = nodeIdx[el.nodes[0]] ?? -1, i2 = nodeIdx[el.nodes[1]] ?? -1;
         const vv = dcOverrides && el.name in dcOverrides ? dcOverrides[el.name] : t !== null && el.wave ? evalWave(el.wave, t) : el.dc;
         const ib = x[bi];
-        if (i1 >= 0) { f[i1] += ib; J[i1 * dim + bi] += 1; J[bi * dim + i1] += 1; }
-        if (i2 >= 0) { f[i2] -= ib; J[i2 * dim + bi] -= 1; J[bi * dim + i2] -= 1; }
+        if (i1 >= 0) { f[i1] += ib; J.add(i1, bi, 1); J.add(bi, i1, 1); }
+        if (i2 >= 0) { f[i2] -= ib; J.add(i2, bi, -1); J.add(bi, i2, -1); }
         f[bi] += vNode(x, el.nodes[0]) - vNode(x, el.nodes[1]) - vv;
       } else if (k === 'E') {
         const bi = branchIdx[el.name], i1 = nodeIdx[el.nodes[0]] ?? -1, i2 = nodeIdx[el.nodes[1]] ?? -1;
         const ic1 = nodeIdx[el.nodes[2]] ?? -1, ic2 = nodeIdx[el.nodes[3]] ?? -1, ib = x[bi];
-        if (i1 >= 0) { f[i1] += ib; J[i1 * dim + bi] += 1; J[bi * dim + i1] += 1; }
-        if (i2 >= 0) { f[i2] -= ib; J[i2 * dim + bi] -= 1; J[bi * dim + i2] -= 1; }
-        if (ic1 >= 0) J[bi * dim + ic1] -= el.val;
-        if (ic2 >= 0) J[bi * dim + ic2] += el.val;
+        if (i1 >= 0) { f[i1] += ib; J.add(i1, bi, 1); J.add(bi, i1, 1); }
+        if (i2 >= 0) { f[i2] -= ib; J.add(i2, bi, -1); J.add(bi, i2, -1); }
+        if (ic1 >= 0) J.add(bi, ic1, -el.val);
+        if (ic2 >= 0) J.add(bi, ic2, el.val);
         f[bi] += (vNode(x, el.nodes[0]) - vNode(x, el.nodes[1])) - el.val * (vNode(x, el.nodes[2]) - vNode(x, el.nodes[3]));
       } else if (k === 'G') {
         const gm = el.val;
         addI(el.nodes[0], el.nodes[1], gm * (vNode(x, el.nodes[2]) - vNode(x, el.nodes[3])));
         const i1 = nodeIdx[el.nodes[0]] ?? -1, i2 = nodeIdx[el.nodes[1]] ?? -1;
         const ic1 = nodeIdx[el.nodes[2]] ?? -1, ic2 = nodeIdx[el.nodes[3]] ?? -1;
-        if (i1 >= 0 && ic1 >= 0) J[i1 * dim + ic1] += gm;
-        if (i1 >= 0 && ic2 >= 0) J[i1 * dim + ic2] -= gm;
-        if (i2 >= 0 && ic1 >= 0) J[i2 * dim + ic1] -= gm;
-        if (i2 >= 0 && ic2 >= 0) J[i2 * dim + ic2] += gm;
+        if (i1 >= 0 && ic1 >= 0) J.add(i1, ic1, gm);
+        if (i1 >= 0 && ic2 >= 0) J.add(i1, ic2, -gm);
+        if (i2 >= 0 && ic1 >= 0) J.add(i2, ic1, -gm);
+        if (i2 >= 0 && ic2 >= 0) J.add(i2, ic2, gm);
       } else if (k === 'F') {
         const bs = branchIdx[el.ref], gain = el.val;
         addI(el.nodes[0], el.nodes[1], gain * x[bs]);
         const i1 = nodeIdx[el.nodes[0]] ?? -1, i2 = nodeIdx[el.nodes[1]] ?? -1;
-        if (i1 >= 0) J[i1 * dim + bs] += gain;
-        if (i2 >= 0) J[i2 * dim + bs] -= gain;
+        if (i1 >= 0) J.add(i1, bs, gain);
+        if (i2 >= 0) J.add(i2, bs, -gain);
       } else if (k === 'H') {
         const bi = branchIdx[el.name], bs = branchIdx[el.ref], ib = x[bi];
         const i1 = nodeIdx[el.nodes[0]] ?? -1, i2 = nodeIdx[el.nodes[1]] ?? -1;
-        if (i1 >= 0) { f[i1] += ib; J[i1 * dim + bi] += 1; J[bi * dim + i1] += 1; }
-        if (i2 >= 0) { f[i2] -= ib; J[i2 * dim + bi] -= 1; J[bi * dim + i2] -= 1; }
-        J[bi * dim + bs] -= el.val;
+        if (i1 >= 0) { f[i1] += ib; J.add(i1, bi, 1); J.add(bi, i1, 1); }
+        if (i2 >= 0) { f[i2] -= ib; J.add(i2, bi, -1); J.add(bi, i2, -1); }
+        J.add(bi, bs, -el.val);
         f[bi] += (vNode(x, el.nodes[0]) - vNode(x, el.nodes[1])) - el.val * x[bs];
       } else if (k === 'C') {
         stampLinCap(el.name, el.nodes[0], el.nodes[1], el.val);
@@ -603,11 +531,11 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
         const bi = branchIdx[el.name], i1 = nodeIdx[el.nodes[0]] ?? -1, i2 = nodeIdx[el.nodes[1]] ?? -1;
         const il = x[bi], dv = vNode(x, el.nodes[0]) - vNode(x, el.nodes[1]), phiNow = indFlux[el.name];
         state[`phi:${el.name}`] = phiNow; state[`v:${el.name}`] = dv;
-        if (i1 >= 0) { f[i1] += il; J[i1 * dim + bi] += 1; J[bi * dim + i1] += 1; }
-        if (i2 >= 0) { f[i2] -= il; J[i2 * dim + bi] -= 1; J[bi * dim + i2] -= 1; }
+        if (i1 >= 0) { f[i1] += il; J.add(i1, bi, 1); J.add(bi, i1, 1); }
+        if (i2 >= 0) { f[i2] -= il; J.add(i2, bi, -1); J.add(bi, i2, -1); }
         if (tranCtx) {
           f[bi] += dv - (tranCtx.ag0 * phiNow + tranCtx.hist[`phi:${el.name}`]);
-          J[bi * dim + bi] -= tranCtx.ag0 * el.val;
+          J.add(bi, bi, -(tranCtx.ag0 * el.val));
         } else f[bi] += dv;
       } else if (k === 'D') {
         const [Is, nVt, tt, cj0, phi0, mj, bv, ibv, hasBv] = diodeParams(el.model);
@@ -625,8 +553,8 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
         const gm = SEL.mos_gm(vgs, vds, vt, kp, lam, gmin), gds = SEL.mos_gds(vgs, vds, vt, kp, lam, gmin);
         addI(nd, ns, ids);
         const idi = nodeIdx[nd] ?? -1, igi = nodeIdx[ng] ?? -1, isi = nodeIdx[ns] ?? -1;
-        if (idi >= 0) { J[idi * dim + idi] += gds; if (igi >= 0) J[idi * dim + igi] += gm; if (isi >= 0) J[idi * dim + isi] -= gm + gds; }
-        if (isi >= 0) { J[isi * dim + isi] += gm + gds; if (idi >= 0) J[isi * dim + idi] -= gds; if (igi >= 0) J[isi * dim + igi] -= gm; }
+        if (idi >= 0) { J.add(idi, idi, gds); if (igi >= 0) J.add(idi, igi, gm); if (isi >= 0) J.add(idi, isi, -(gm + gds)); }
+        if (isi >= 0) { J.add(isi, isi, gm + gds); if (idi >= 0) J.add(isi, idi, -gds); if (igi >= 0) J.add(isi, igi, -gm); }
         stampLinCap(`${el.name}:gs`, ng, ns, cgs);
         stampLinCap(`${el.name}:gd`, ng, nd, cgd);
         if (cbd[0] > 0) {
@@ -640,8 +568,8 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
         const gm = SEL.jfet_gm(vgs, vds, vto, beta, lam, 0), gds = SEL.jfet_gds(vgs, vds, vto, beta, lam, 0);
         addI(nd, ns, ids);
         const idi = nodeIdx[nd] ?? -1, igi = nodeIdx[ng] ?? -1, isi = nodeIdx[ns] ?? -1;
-        if (idi >= 0) { J[idi * dim + idi] += gds; if (igi >= 0) J[idi * dim + igi] += gm; if (isi >= 0) J[idi * dim + isi] -= gm + gds; }
-        if (isi >= 0) { J[isi * dim + isi] += gm + gds; if (idi >= 0) J[isi * dim + idi] -= gds; if (igi >= 0) J[isi * dim + igi] -= gm; }
+        if (idi >= 0) { J.add(idi, idi, gds); if (igi >= 0) J.add(idi, igi, gm); if (isi >= 0) J.add(idi, isi, -(gm + gds)); }
+        if (isi >= 0) { J.add(isi, isi, gm + gds); if (idi >= 0) J.add(isi, idi, -gds); if (igi >= 0) J.add(isi, igi, -gm); }
         jfetGate(el).forEach(([n1, n2, Is, cj0, pb], g) => {
           const vj = pol * (vNode(x, n1) - vNode(x, n2));
           addI(n1, n2, pol * SEL.diode_i(vj, Is, VT_NOM, gmin)); stampG(n1, n2, SEL.diode_g(vj, Is, VT_NOM, gmin));
@@ -664,7 +592,7 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
         const die = [-(dic[0] + dib[0]), -(dic[1] + dib[1]), -(dic[2] + dib[2])];
         const cols = [ici, ibi, iei];
         for (const [ri, row] of [[ici, dic], [ibi, dib], [iei, die]]) {
-          if (ri >= 0) for (let c = 0; c < 3; c++) if (cols[c] >= 0) J[ri * dim + cols[c]] += row[c];
+          if (ri >= 0) for (let c = 0; c < 3; c++) if (cols[c] >= 0) J.add(ri, cols[c], row[c]);
         }
         if (be[0] > 0 || be[1] > 0) {
           stampCharge(`${el.name}:be`, nb, ne, pol * SEL.bjt_qbe(vbe, vbc, Is, VT_NOM, ...be),
@@ -680,8 +608,8 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
         const l1 = elemByName[kel.ref], l2 = elemByName[kel.ref2];
         const mv = kel.val * Math.sqrt(Math.max(0, l1.val * l2.val));
         const b1 = branchIdx[l1.name], b2 = branchIdx[l2.name];
-        J[b1 * dim + b2] -= tranCtx.ag0 * mv;
-        J[b2 * dim + b1] -= tranCtx.ag0 * mv;
+        J.add(b1, b2, -(tranCtx.ag0 * mv));
+        J.add(b2, b1, -(tranCtx.ag0 * mv));
       }
     }
     return {f, J, state};
@@ -729,7 +657,7 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
         state = r.state; kclErr = 0;
         for (let i = 0; i < dim; i++) { kclErr = Math.max(kclErr, Math.abs(r.f[i])); negF[i] = -r.f[i]; }
         if (kclErr < 1e-15) return {x, state, kclErr, it, ok: true};
-        const dx = solveReal(r.J, negF);
+        const dx = lu.factor(r.J.v).solve(negF);
         let step = 0;
         for (let i = 0; i < dim; i++) step = Math.max(step, Math.abs(dx[i]));
         // A small residual alone is not enough: 1e-11 A into 100 kohm is still 1 uV.
@@ -895,17 +823,17 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
   }
 
   function buildAcReactive(xOp) {
-    const Cac = new Float64Array(dim * dim), br = new Float64Array(dim), bi = new Float64Array(dim);
+    const Cac = new Accumulator(pattern), br = new Float64Array(dim), bi = new Float64Array(dim);
     const stampC = (n1, n2, c) => {
       if (c <= 0) return;
       const i1 = nodeIdx[n1] ?? -1, i2 = nodeIdx[n2] ?? -1;
-      if (i1 >= 0) Cac[i1 * dim + i1] += c;
-      if (i2 >= 0) Cac[i2 * dim + i2] += c;
-      if (i1 >= 0 && i2 >= 0) { Cac[i1 * dim + i2] -= c; Cac[i2 * dim + i1] -= c; }
+      if (i1 >= 0) Cac.add(i1, i1, c);
+      if (i2 >= 0) Cac.add(i2, i2, c);
+      if (i1 >= 0 && i2 >= 0) { Cac.add(i1, i2, -c); Cac.add(i2, i1, -c); }
     };
     for (const el of deck.elements) {
       if (el.kind === 'C') stampC(el.nodes[0], el.nodes[1], el.val);
-      else if (el.kind === 'L') { const idx = branchIdx[el.name]; Cac[idx * dim + idx] -= el.val; }
+      else if (el.kind === 'L') { const idx = branchIdx[el.name]; Cac.add(idx, idx, -el.val); }
       else if (el.kind === 'D') {
         const [Is, nVt, tt, cj0, phi0, mj, bv, ibv, hasBv] = diodeParams(el.model);
         if (tt > 0 || cj0 > 0) stampC(el.nodes[0], el.nodes[1], SEL.diode_c_z(vNode(xOp, el.nodes[0]) - vNode(xOp, el.nodes[1]), Is, nVt, tt, cj0, phi0, mj, bv, ibv, hasBv));
@@ -938,16 +866,16 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
       const l1 = elemByName[kel.ref], l2 = elemByName[kel.ref2];
       const mv = kel.val * Math.sqrt(Math.max(0, l1.val * l2.val));
       const b1 = branchIdx[l1.name], b2 = branchIdx[l2.name];
-      Cac[b1 * dim + b2] -= mv; Cac[b2 * dim + b1] -= mv;
+      Cac.add(b1, b2, -mv); Cac.add(b2, b1, -mv);
     }
-    return {Cac, br, bi};
+    return {Cac: Cac.values(), br, bi};
   }
 
   function computeSens(xOp, Jdc, outNode) {
     if (!(outNode in nodeIdx)) return null;
     const outI = nodeIdx[outNode], eOut = new Float64Array(dim);
     eOut[outI] = 1;
-    const adj = solveReal(Jdc, eOut, true), items = [];
+    const adj = lu.factor(Jdc).solve(eOut, null, true), items = [];
     for (const el of deck.elements) {
       if (el.kind === 'R') {
         const dv = vNode(xOp, el.nodes[0]) - vNode(xOp, el.nodes[1]), dfDp = -dv / (el.val * el.val);
@@ -1008,13 +936,13 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
         sources.push([nodeIdx[nb] ?? -1, nodeIdx[ne] ?? -1, 2 * Q_ELEM * ib]);
       }
     }
-    const onoise = new Float64Array(nTot), inoise = new Float64Array(nTot), Ai = new Float64Array(dim * dim);
+    const onoise = new Float64Array(nTot), inoise = new Float64Array(nTot);
     const bvR = new Float64Array(dim), bvI = new Float64Array(dim);
     if (vinName && vinName in branchIdx) bvR[branchIdx[vinName]] = 1;
     for (let k = 0; k < nTot; k++) {
       const w = 2 * Math.PI * freq[k];
-      for (let m = 0; m < dim * dim; m++) Ai[m] = w * Cac[m];
-      const [ar, ai] = solveComplex(Jdc, Ai, eR, eI, true);
+      lu.factor(Jdc, Cac.map(c => w * c));
+      const [ar, ai] = lu.solve(eR, eI, true);
       let sv = 0;
       for (const [n1, n2, si] of sources) {
         const zr = (n1 >= 0 ? ar[n1] : 0) - (n2 >= 0 ? ar[n2] : 0);
@@ -1023,7 +951,7 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
       }
       onoise[k] = Math.sqrt(Math.max(0, sv));
       if (vinName && vinName in branchIdx) {
-        const [gr, gi] = solveComplex(Jdc, Ai, bvR, bvI, false);
+        const [gr, gi] = lu.solve(bvR, bvI);
         inoise[k] = onoise[k] / Math.max(1e-30, Math.hypot(gr[outI], gi[outI]));
       }
     }
@@ -1034,13 +962,14 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
 
   const results = {};
   const opBase = solveNR();
-  const {J: JdcBase} = evalFJ(opBase.x);
+  const JdcBase = evalFJ(opBase.x).J.values();
   const defaultOutNode = nodes.includes('out') ? 'out' : nodes[nodes.length - 1] || '';
   const defaultVin = branchElems[0]?.name || '';
   results.op = {kind: 'op', values: packPoint(opBase.x), devices: inspectDevices(opBase.x), worstKcl: opBase.kclErr, iterations: opBase.it};
   if (defaultOutNode) {
-    results.autoSens = computeSens(opBase.x, JdcBase, defaultOutNode);
-    results.autoNoise = computeNoise(opBase.x, JdcBase, defaultOutNode, defaultVin, 'dec', 20, 10, 1e6);
+    // Only the workbench's noise and sensitivity tab reads these, so they are worked out when it does.
+    const auto = memo(k => k === 'sens' ? computeSens(opBase.x, JdcBase, defaultOutNode) : computeNoise(opBase.x, JdcBase, defaultOutNode, defaultVin, 'dec', 20, 10, 1e6));
+    Object.defineProperties(results, {autoSens: {get: () => auto('sens')}, autoNoise: {get: () => auto('noise')}});
   }
 
   for (const {kind, args} of deck.analyses) {
@@ -1091,21 +1020,19 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
       const [sk, pts, fstart, fstop] = args;
       const freq = freqGrid(sk, pts, fstart, fstop), nTot = freq.length;
       const {Cac, br, bi} = buildAcReactive(opBase.x);
-      const magDb = {}, phaseDeg = {}, re = {}, im = {};
-      for (const n of nodes) { magDb[`v(${n})`] = new Float64Array(nTot); phaseDeg[`v(${n})`] = new Float64Array(nTot); re[`v(${n})`] = new Float64Array(nTot); im[`v(${n})`] = new Float64Array(nTot); }
-      const Ai = new Float64Array(dim * dim);
+      const columns = () => nodes.map(() => new Float64Array(nTot)), named = cols => Object.fromEntries(nodes.map((k, i) => [`v(${k})`, cols[i]]));
+      const re = columns(), im = columns(), magDb = columns(), phaseDeg = columns();
       for (let k = 0; k < nTot; k++) {
         const w = 2 * Math.PI * freq[k];
-        for (let m = 0; m < dim * dim; m++) Ai[m] = w * Cac[m];
-        const [xr, xi] = solveComplex(JdcBase, Ai, br, bi);
-        for (const n of nodes) {
-          const idx = nodeIdx[n], vr = xr[idx], vi = xi[idx];
-          re[`v(${n})`][k] = vr; im[`v(${n})`][k] = vi;
-          magDb[`v(${n})`][k] = 20 * Math.log10(Math.max(1e-30, Math.hypot(vr, vi)));
-          phaseDeg[`v(${n})`][k] = (Math.atan2(vi, vr) * 180) / Math.PI;
-        }
+        const [xr, xi] = lu.factor(JdcBase, Cac.map(c => w * c)).solve(br, bi);
+        for (let i = 0; i < nNodes; i++) { re[i][k] = xr[i]; im[i][k] = xi[i]; }
       }
-      results.ac = {kind: 'ac', freq, magDb, phaseDeg, re, im, op: results.op.values, worstKcl: opBase.kclErr};
+      for (let i = 0; i < nNodes; i++) for (let k = 0; k < nTot; k++) {
+        const vr = re[i][k], vi = im[i][k];
+        magDb[i][k] = 20 * Math.log10(Math.max(1e-30, Math.sqrt(vr * vr + vi * vi)));
+        phaseDeg[i][k] = (Math.atan2(vi, vr) * 180) / Math.PI;
+      }
+      results.ac = {kind: 'ac', freq, magDb: named(magDb), phaseDeg: named(phaseDeg), re: named(re), im: named(im), op: results.op.values, worstKcl: opBase.kclErr};
     } else if (kind === 'tran') {
       results.tran = {...runTran(...args), op: results.op.values};
     } else if (kind === 'noise') {
