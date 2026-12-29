@@ -7,13 +7,21 @@
 -- for all u < 35; finite positive slope above 35 during Newton-Raphson trial steps).
 lim_exp(u) = exp(min(u, 35.0)) * (1.0 + max(0.0, u - 35.0))
 
--- 1. Shockley PN diode: current I_d(v), symbolic conductance g_d = dI_d/dv,
---    charge Q_d(v) (transit-time diffusion + depletion junction), symbolic capacitance C_d = dQ_d/dv.
-diode_i(v, Is, nVt, gmin) = Is * (lim_exp(v / nVt) - 1.0) + gmin * v
+-- 1. Shockley + Zener Breakdown PN Diode:
+--    Forward Shockley Is*(exp(v/nVt) - 1), smooth reverse Zener avalanche -Ibv*exp(-(v + Bv)/nVt)
+--    enabled when hasBv > 0.5 (Bv > 0), ohmic leakage gmin*v, and symbolic g_d = dI_d/dv.
+diode_i_z(v, Is, nVt, bv, ibv, hasBv, gmin) =
+  Is * (lim_exp(v / nVt) - 1.0) -
+  (hasBv > 0.5) * ibv * lim_exp((0.0 - (v + bv)) / nVt) +
+  gmin * v
+
+diode_g_z(v, Is, nVt, bv, ibv, hasBv, gmin) = '[v] diode_i_z(v, Is, nVt, bv, ibv, hasBv, gmin)
+
+-- Backwards-compatible 4-arg Shockley wrappers used by ensemble.sel
+diode_i(v, Is, nVt, gmin) = diode_i_z(v, Is, nVt, 100.0, 0.0, 0.0, gmin)
 diode_g(v, Is, nVt, gmin) = '[v] diode_i(v, Is, nVt, gmin)
 
--- Depletion charge with C^1 tangent continuation above 0.5 * phi0 (SPICE FC = 0.5):
--- below 0.5 * phi0: Q = 2 * cj0 * phi0 * (1 - sqrt(1 - v / phi0)), so dQ/dv = cj0 / sqrt(1 - v / phi0).
+-- Depletion + transit-time diffusion charge with C^1 continuation above 0.5 * phi0 (SPICE FC = 0.5)
 diode_q_dep(v, cj0, phi0) =
   2.0 * cj0 * phi0 * (1.0 - s_clamped) + (cj0 / s_half) * dv_hi * (1.0 + 0.5 * dv_hi / phi0)
   where v_lo      = min(v, 0.5 * phi0)
@@ -34,14 +42,30 @@ mos_fwd(vgst, vds_pos, kp, lam) =
 
 mos_ids(vgs, vds, vt, kp, lam, gmin) =
   (vds >= 0.0) * mos_fwd(vgs - vt, max(0.0, vds), kp, lam) -
-  (vds <  0.0) * mos_fwd(vgs - vds - vt, max(0.0, -vds), kp, lam) +
+  (vds <  0.0) * mos_fwd(vgs - vds - vt, max(0.0, 0.0 - vds), kp, lam) +
   gmin * vds
 
 mos_gm(vgs, vds, vt, kp, lam, gmin)  = '[vgs] mos_ids(vgs, vds, vt, kp, lam, gmin)
 mos_gds(vgs, vds, vt, kp, lam, gmin) = '[vds] mos_ids(vgs, vds, vt, kp, lam, gmin)
 
--- 3. Ebers-Moll BJT (transport form) with Early effect (1 + (v_be - v_bc) * invVa).
---    Caller passes pol * V_be, pol * V_bc (pol = +1 NPN, -1 PNP).
+-- 3. Shichman-Hodges Junction FET (JFET, NJF / PJF):
+--    Caller passes pol * V_gs, pol * V_ds (pol = +1 NJF with Vto < 0; -1 PJF with pol*Vto < 0).
+jfet_fwd(vgst, vds_pos, beta, lam) =
+  (vgst > 0.0) * (
+    (vds_pos < vgst)  * beta * vds_pos * (2.0 * vgst - vds_pos) * (1.0 + lam * vds_pos) +
+    (vds_pos >= vgst) * beta * vgst * vgst * (1.0 + lam * vds_pos)
+  )
+
+jfet_ids(vgs, vds, vto, beta, lam, gmin) =
+  (vds >= 0.0) * jfet_fwd(vgs - vto, max(0.0, vds), beta, lam) -
+  (vds <  0.0) * jfet_fwd(vgs - vds - vto, max(0.0, 0.0 - vds), beta, lam) +
+  gmin * vds
+
+jfet_gm(vgs, vds, vto, beta, lam, gmin)  = '[vgs] jfet_ids(vgs, vds, vto, beta, lam, gmin)
+jfet_gds(vgs, vds, vto, beta, lam, gmin) = '[vds] jfet_ids(vgs, vds, vto, beta, lam, gmin)
+
+-- 4. Ebers-Moll BJT (transport form) with Early effect (1 + (v_be - v_bc) * invVa)
+--    and junction + transit-time charges Q_be(v_be), Q_bc(v_bc).
 bjt_if(vbe, Is, Vt) = Is * (lim_exp(vbe / Vt) - 1.0)
 bjt_ir(vbc, Is, Vt) = Is * (lim_exp(vbc / Vt) - 1.0)
 
