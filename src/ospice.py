@@ -50,6 +50,7 @@ BUNDLES = {
 # .tran step control: truncation error of each charge or flux, and interpolation error of each
 # output, both relative to the largest value that quantity has reached.
 TRAN_RELTOL, INTERP_RELTOL, Q_FLOOR = 1e-5, 1e-3, 1e-18
+COMPILE_AFTER = 1000         # .tran steps, from where on it pays to compile the circuit's own Newton solve
 PREDICTED_ITERATIONS = 20    # a .tran step that starts from a prediction and needs more starts again from the last point
 VT_300K = 0.025852  # kT/q at 300 K, used only by the precompiled ensemble (sel/ensemble.sel)
 GMIN_DEFAULT = 1e-12
@@ -77,14 +78,14 @@ class DeviceLaws(dict):
             "jfet_ids", "jfet_gm", "jfet_gds", *BUNDLES)})
         self.batched = functools.lru_cache(maxsize=None)(self._batched)
 
-    def _traced(self, name: str) -> Any:
+    def traced(self, name: str) -> Any:
         ev, fs = self.prog.ev, [self.prog[n] for n in BUNDLES.get(name, [name])]
         value = lambda f, a: jnp.asarray(ev.value(f.call(ev, tuple(a))))
         return (lambda a: jnp.stack([value(f, a) for f in fs])) if name in BUNDLES else lambda a: value(fs[0], a)
 
     def _one(self, name: str) -> Any:
         # The arguments go in as one array: JAX takes far longer to accept a dozen separate numbers.
-        jitted = jax.jit(self._traced(name))
+        jitted = jax.jit(self.traced(name))
 
         def call(*a: float) -> Any:
             with jax.enable_x64(True):
@@ -92,7 +93,7 @@ class DeviceLaws(dict):
         return call
 
     def _batched(self, name: str) -> Any:
-        jitted = jax.jit(jax.vmap(self._traced(name)))
+        jitted = jax.jit(jax.vmap(self.traced(name)))
 
         def call(a: np.ndarray) -> np.ndarray:
             with jax.enable_x64(True):
@@ -631,20 +632,14 @@ def freq_grid(kind: str, pts: int, fstart: float, fstop: float) -> np.ndarray:
     return np.linspace(fstart, fstop, max(2, pts))
 
 
-def divided_differences(ts: list[float], ys: list[np.ndarray]) -> list[np.ndarray]:
-    """Newton's coefficients of the polynomial through (ts, ys), constant term first."""
-    d = list(ys)
-    for o in range(1, len(d)):
-        for i in range(len(d) - 1, o - 1, -1):
-            d[i] = (d[i] - d[i - 1]) / (ts[i] - ts[i - o])
-    return d
+def highest_difference(ts: list[float], ys: list[np.ndarray]) -> np.ndarray:
+    """The highest divided difference: the leading coefficient of the polynomial through (ts, ys)."""
+    return sum(y * (1.0 / math.prod(a - b for b in ts if b != a)) for a, y in zip(ts, ys))
 
 
-def newton_poly(ts: list[float], d: list[np.ndarray], t: float) -> np.ndarray:
-    v = d[-1]
-    for i in range(len(d) - 2, -1, -1):
-        v = v * (t - ts[i]) + d[i]
-    return v
+def through(ts: list[float], ys: list[np.ndarray], t: float) -> np.ndarray:
+    """The polynomial through (ts, ys), at t."""
+    return sum(y * math.prod((t - b) / (a - b) for b in ts if b != a) for a, y in zip(ts, ys))
 
 
 def with_terminal_resistors(deck: Deck) -> Deck:
@@ -888,8 +883,7 @@ class MNACircuit:
                     why = str(e)
                     return x, state, np.inf, it, False
                 step = float(abs(dx).max())
-                # A small residual alone is not enough: 1e-11 A into 100 kohm is still 1 uV.
-                if (kcl_err < 1e-11 and step < 1e-10) or (kcl_err < 1e-9 and step < 1e-12):
+                if equations.settled(kcl_err, step):
                     return x, state, kcl_err, it, True
                 x = eq.limit(x, dx, _pnjlim)
             # Rounding can hold a circuit with large currents above those limits: then the steps have to be of its size.
@@ -1204,8 +1198,11 @@ class MNACircuit:
                 # Newton starts where the last points were heading, and from the last point itself if that leads nowhere.
                 found = None
                 if len(xs) == 3 and not self.linear:
+                    ahead = through([p[0] for p in xs], [p[1] for p in xs], t_new)
+                    if steps >= COMPILE_AFTER:
+                        found = self.equations.newton(ahead, self.equations.drive(t_new, None), ctx, PREDICTED_ITERATIONS)
                     try:
-                        found = self.solve_nr(x_init=newton_poly([p[0] for p in xs], d_x, t_new), t=t_new, tran_ctx=ctx, max_iter=PREDICTED_ITERATIONS)
+                        found = found or self.solve_nr(x_init=ahead, t=t_new, tran_ctx=ctx, max_iter=PREDICTED_ITERATIONS)
                     except Drift:
                         pass
                 try:
@@ -1227,13 +1224,13 @@ class MNACircuit:
                         c = (h_now * (h_now + h_prev)) ** 2 / (2.0 * h_now + h_prev)
                     else:
                         c = h_now ** 3 / 2.0
-                    d = divided_differences(ts, [p[1] for p in qs] + [q_new])[-1]
-                    err_q = float(np.max(c * np.abs(d) / (TRAN_RELTOL * scale(q_new, st_new))))
+                    d = highest_difference(ts, [p[1] for p in qs] + [q_new])
+                    err_q = float((c * abs(d) / (TRAN_RELTOL * scale(q_new, st_new))).max())
                 if not fixed and len(xs) == 3:
                     ts = [p[0] for p in xs] + [t_new]
                     c = h_now * h_now / 4.0 * (t_new - ts[1])
-                    d = divided_differences(ts, [p[1] for p in xs] + [x_new])[-1]
-                    err_x = float(np.max(c * np.abs(d) / (INTERP_RELTOL * np.maximum(x_max, np.abs(x_new)))))
+                    d = highest_difference(ts, [p[1] for p in xs] + [x_new])
+                    err_x = float((c * abs(d) / (INTERP_RELTOL * np.maximum(x_max, abs(x_new)))).max())
 
                 tested = qs[1][0] - qs[0][0] if len(qs) == 2 else h_now     # the step the estimate is about
                 if err_q > 1.0 and tested > h_min * 1.001:
@@ -1268,10 +1265,8 @@ class MNACircuit:
                 if len(qs) == 2:
                     nxt = start[3]
                 xs = [*xs[-2:], (t_new, x_new)]
-                ts = [p[0] for p in xs]
-                d_x = divided_differences(ts, [p[1] for p in xs])
                 while nxt <= n and nxt * dt <= t_new + tiny:
-                    out[nxt] = x_new if abs(nxt * dt - t_new) <= tiny else newton_poly(ts, d_x, nxt * dt)
+                    out[nxt] = x_new if abs(nxt * dt - t_new) <= tiny else through([p[0] for p in xs], [p[1] for p in xs], nxt * dt)
                     nxt += 1
                 qs = [*qs[-2:], (t_new, q_new)]
                 if len(curved):

@@ -6,9 +6,12 @@ node and the rows of nothing are index `dim`, one past the unknowns, and are dro
 """
 from __future__ import annotations
 
+import functools
 import math
 from typing import Any, NamedTuple
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 
 NO_BREAKDOWN = (100.0, 0.0, 0.0)  # bv, ibv, hasBv for diode_i_z
@@ -25,6 +28,11 @@ LAWS: dict[str, tuple[list, list]] = {
     "bjt_currents": ([(0, [(2, 0), (3, 1)]), (1, [(4, 0), (5, 1)])], []),
     "bjt_base_charge": ([], [(0, [(1, 0), (2, 1)])]),
 }
+
+
+def settled(kcl: Any, step: Any) -> Any:
+    """Whether Newton is done. A small residual alone is not enough: 1e-11 A into 100 kohm is still 1 uV."""
+    return ((kcl < 1e-11) & (step < 1e-10)) | ((kcl < 1e-9) & (step < 1e-12))
 
 
 class Use(NamedTuple):
@@ -61,7 +69,7 @@ class State:
             out[eq.coil] = self.xp[eq.coil_a] - self.xp[eq.coil_b]
         return out
 
-    @property
+    @functools.cached_property
     def curved(self) -> tuple[np.ndarray, np.ndarray]:
         """Of each charge that is not a plain capacitor's: its capacitances added up, and the size of its voltage."""
         eq = self.eq
@@ -216,6 +224,7 @@ class Equations:
     # ---- the same as index arrays ----
 
     def _compile(self) -> None:
+        self._newton: Any = None
         n, ints = self.dim, lambda rows, width: np.array(rows, dtype=np.intp).reshape(-1, width).T
         self.n_charges = nq = len(self.charge_ends)
         r1, r2, self.c1, self.c2 = ints([f[:4] for f in self.flows], 4)
@@ -387,6 +396,73 @@ class Equations:
         xp = np.append(x, 0.0)
         vals, n, (place, out, sign) = self._charges(xp, self._laws(xp), None)[0], self.dim, self.caps
         return self.C_fixed + np.bincount(place, sign * vals[out], n * n).reshape(n, n)
+
+    # ---- a whole Newton solve of one time step, compiled ----
+
+    def newton(self, x: np.ndarray, drive: np.ndarray, tran: dict[str, Any], iters: int) -> tuple[np.ndarray, State, float, int] | None:
+        """What evaluate(), a linear solve and x + dx come to when repeated until settled(), in one call.
+
+        None if that does not settle, or if limit() would have a say: then the loop in ospice.py has to do it.
+        It takes a third of the time, but each circuit is compiled for itself (0.3 s): for long transients only.
+        """
+        if self.exprs:
+            return None
+        self._switch()
+        if self._newton is None:
+            self._newton = jax.jit(self._trace_newton)
+        was = tran["state"]
+        with jax.enable_x64(True):
+            out = np.asarray(self._newton(x, drive, tran["ag0"], tran["hist"], self.g, self.G_fixed, was.q, was.meyer, iters))
+        n, nq = self.dim, self.n_charges
+        kcl, it, ok = out[-3:].tolist()
+        if not ok:
+            return None
+        x, q, current, rest = out[:n], out[n:n + nq], out[n + nq:n + 2 * nq], out[n + 2 * nq:-3]
+        meyer = ()
+        if self.meyer is not None:
+            m = len(self.m_charge)
+            rest, meyer = rest[:-2 * m], (rest[-2 * m:-m], rest[-m:])
+        return x, State(self, np.append(x, 0.0), rest, q, current, meyer), kcl, int(it)
+
+    def _trace_newton(self, x: Any, drive: Any, ag0: Any, hist: Any, g: Any, G_fixed: Any, q0: Any, meyer0: Any, iters: Any) -> Any:
+        n = self.dim
+        J_fixed = G_fixed + ag0 * self.C_fixed
+        place, source, _ = self.both
+        weight = jnp.concatenate([self.slopes[2], ag0 * self.caps[2]])
+
+        def law(name: str, batch: tuple, xp: Any) -> Any:
+            _, args, a, b, pol, count, width = batch
+            return jax.vmap(self.ckt.fns.traced(name))(jnp.concatenate([pol * (xp[a] - xp[b]), args[:count, width:]], axis=1)).ravel()
+
+        def once(x: Any) -> tuple[Any, Any, Any]:
+            xp = jnp.append(x, 0.0)
+            vals = jnp.concatenate([law(name, b, xp) for (name, _), b in zip(self.uses, self.batches)]) if self.batches else jnp.zeros(0)
+            row, out, sign = self.amps
+            f = (self.into @ (g * (xp[self.c1] - xp[self.c2])) + drive).at[row].add(sign * vals[out])
+            q = jnp.zeros(self.n_charges).at[self.s_charge].add(self.store * (xp[self.s1] - xp[self.s2]))
+            q = q.at[self.q_charge].add(self.q_sign * vals[self.q_out])
+            more = []
+            if self.meyer is not None:                   # as in _charges()
+                (v0, c0), v, c = meyer0, xp[self.m_a] - xp[self.m_b], law("mos_meyer", self.meyer, xp)
+                mean = 0.5 * (c + c0)
+                q = q.at[self.m_charge].set(q0[self.m_charge] + mean * (v - v0))
+                vals, more = jnp.concatenate([vals, mean]), [v, c]
+            current = ag0 * q + hist
+            J = J_fixed + jnp.zeros(n * n).at[place].add(weight * vals[source]).reshape(n, n)
+            return f + self.q_into @ current, J, jnp.concatenate([q, current, vals, *more])
+
+        def body(s: tuple) -> tuple:
+            x, it, *_ = s
+            f, J, held = once(x)
+            dx = jnp.linalg.solve(J, -f)
+            kcl, d = jnp.abs(f).max(), jnp.append(dx, 0.0)
+            ok = settled(kcl, jnp.abs(dx).max())
+            near = jnp.all(jnp.abs(d[self.j_a] - d[self.j_b]) <= self.j_far) & jnp.all(jnp.isfinite(dx))
+            return jnp.where(ok, x, x + dx), it + 1, ok, near, kcl, held
+
+        start = (x, 0, False, True, 0.0, jnp.zeros(jax.eval_shape(once, x)[2].shape))
+        x, it, ok, _, kcl, held = jax.lax.while_loop(lambda s: ~s[2] & s[3] & (s[1] < iters), body, start)
+        return jnp.concatenate([x, held, jnp.array([kcl, it, ok])])
 
     def _stamp_expr(self, el: Any, x: np.ndarray, t: float | None, f: np.ndarray, J: np.ndarray) -> None:
         val, slopes = self.ckt._expr(el, x, t)
