@@ -1,0 +1,16 @@
+* Three CMOS inverters in a ring, started off balance
+VDD vdd 0 3
+MP1 b a vdd vdd PM W=20u L=1u
+MN1 b a 0 0 NM W=10u L=1u
+MP2 c b vdd vdd PM W=20u L=1u
+MN2 c b 0 0 NM W=10u L=1u
+MP3 a c vdd vdd PM W=20u L=1u
+MN3 a c 0 0 NM W=10u L=1u
+C1 a 0 100f
+C2 b 0 100f
+C3 c 0 100f
+.model NM NMOS(LEVEL=1 VTO=0.7 KP=100u LAMBDA=0.02)
+.model PM PMOS(LEVEL=1 VTO=-0.7 KP=50u LAMBDA=0.02)
+.ic v(a)=0 v(b)=3 v(c)=0
+.tran 20p 5n
+.end

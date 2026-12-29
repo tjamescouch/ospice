@@ -1,0 +1,642 @@
+{
+ "version": 1,
+ "repos": [
+  {
+   "id": "spicesharp",
+   "repo": "SpiceSharp/SpiceSharpParser",
+   "license": "MIT",
+   "licenseFile": "LICENSE",
+   "commit": "84ae5519ee1fcea9f13b33435452685249a28464",
+   "category": "audio, filters, tubes",
+   "targets": [
+    {
+     "id": "tube-guitar-overdrive-preamp",
+     "deck": "circuits/cookbook/custom-components/tube-guitar-overdrive-preamp/tube-guitar-overdrive-preamp.cir",
+     "about": "Guitar overdrive preamp, three ECC83 stages"
+    },
+    {
+     "id": "tube-riaa-phono-preamp",
+     "deck": "circuits/cookbook/custom-components/tube-riaa-phono-preamp/tube-riaa-phono-preamp.cir",
+     "about": "RIAA phono preamp with tubes"
+    },
+    {
+     "id": "tube-300b-set-hifi-amplifier",
+     "deck": "circuits/cookbook/custom-components/tube-300b-set-hifi-amplifier/tube-300b-set-hifi-amplifier.cir",
+     "about": "300B single-ended hi-fi amplifier with its output transformer"
+    },
+    {
+     "id": "ideal-diode-power-or",
+     "deck": "circuits/cookbook/custom-components/ideal-diode-power-or/ideal-diode-power-or.cir",
+     "about": "Two supplies OR-ed through diodes"
+    },
+    {
+     "id": "bjt-audio-preamplifier",
+     "deck": "circuits/cookbook/pure-spice/bjt-audio-preamplifier/bjt-audio-preamplifier.cir",
+     "about": "Bipolar audio preamplifier"
+    },
+    {
+     "id": "active-anti-alias-filter",
+     "deck": "circuits/cookbook/pure-spice/active-anti-alias-filter/active-anti-alias-filter.cir",
+     "about": "Active anti-alias filter"
+    },
+    {
+     "id": "pwm-dac",
+     "deck": "circuits/cookbook/pure-spice/pwm-dac/pwm-dac.cir",
+     "about": "PWM DAC and its filter"
+    },
+    {
+     "id": "rc-sensor-input-filter",
+     "deck": "circuits/cookbook/pure-spice/rc-sensor-input-filter/rc-sensor-input-filter.cir",
+     "about": "Sensor input filter with clamps"
+    },
+    {
+     "id": "loaded-voltage-divider",
+     "deck": "circuits/cookbook/pure-spice/loaded-voltage-divider/loaded-voltage-divider.cir",
+     "about": "Divider, emitter follower and load step"
+    }
+   ]
+  },
+  {
+   "id": "learning-ngspice",
+   "repo": "leonardoaraujosantos/learning_ngspice",
+   "license": "MIT",
+   "licenseFile": "LICENSE",
+   "commit": "83590b91e0fc9922b74099d50218076960d8da60",
+   "category": "op-amps, filters, converters",
+   "targets": [
+    {
+     "id": "multivibrador-astavel-bc548",
+     "deck": "circuits/03_osciladores/multivibrador_astavel_bc548.cir",
+     "about": "Astable multivibrator, BC548"
+    },
+    {
+     "id": "01-amp-op-inversor",
+     "deck": "circuits/05_amplificadores_operacionais/01_amp_op_inversor.cir",
+     "about": "Inverting amplifier on an LM741 macromodel"
+    },
+    {
+     "id": "04-amp-op-integrador",
+     "deck": "circuits/05_amplificadores_operacionais/04_amp_op_integrador.cir",
+     "about": "Integrator on an LM741 macromodel"
+    },
+    {
+     "id": "somador-4bits-digital",
+     "deck": "circuits/08_logica_digital/somador_4bits_digital.cir",
+     "about": "Four-bit adder from B sources"
+    },
+    {
+     "id": "01-sallen-key-passa-baixa-passa-alta",
+     "deck": "circuits/11_filtros_ativos/01_sallen_key_passa_baixa_passa_alta.cir",
+     "about": "Sallen-Key low-pass and high-pass"
+    },
+    {
+     "id": "02-filtro-passa-banda-notch",
+     "deck": "circuits/11_filtros_ativos/02_filtro_passa_banda_notch.cir",
+     "about": "Band-pass and notch"
+    },
+    {
+     "id": "02-filtro-passa-banda-notch-v2",
+     "deck": "circuits/11_filtros_ativos/02_filtro_passa_banda_notch_v2.cir",
+     "about": "Band-pass and notch, second version"
+    },
+    {
+     "id": "01-dac-adc-sample-hold",
+     "deck": "circuits/16_conversao_ad_da/01_dac_adc_sample_hold.cir",
+     "about": "DAC, comparator ADC and sample-and-hold"
+    }
+   ]
+  },
+  {
+   "id": "analog-course",
+   "repo": "jangenoe/InteractieveCursus",
+   "license": "MIT",
+   "licenseFile": "LICENSE",
+   "commit": "f5e0628565efa29c878200d052335fbc9df57107",
+   "category": "power amplifiers",
+   "targets": [
+    {
+     "id": "klassea",
+     "deck": "AnalogeElektronica2/simul/klasseA.sp",
+     "about": "Class A stage with a transformer"
+    },
+    {
+     "id": "classb2",
+     "deck": "AnalogeElektronica2/simul/classB2.sp",
+     "about": "Class B stage with bias diodes"
+    },
+    {
+     "id": "classg1",
+     "deck": "AnalogeElektronica2/simul/classG1.sp",
+     "about": "Class G stage"
+    },
+    {
+     "id": "classc-ac",
+     "deck": "ToegepasteAnalogeElektronica/simul/classC_ac.sp",
+     "about": "Class C stage"
+    },
+    {
+     "id": "classd",
+     "deck": "ToegepasteAnalogeElektronica/simul/classD.sp",
+     "about": "Class D stage"
+    },
+    {
+     "id": "classe",
+     "deck": "ToegepasteAnalogeElektronica/simul/classE.sp",
+     "about": "Class E stage on a vendor MOSFET"
+    },
+    {
+     "id": "classf2",
+     "deck": "ToegepasteAnalogeElektronica/simul/classF2.sp",
+     "about": "Class F stage"
+    },
+    {
+     "id": "verschilversterker",
+     "deck": "ToegepasteAnalogeElektronica/simul/verschilversterker.sp",
+     "about": "CMOS differential amplifier"
+    }
+   ]
+  },
+  {
+   "id": "mirch",
+   "repo": "AssortedFantasy/mirch",
+   "license": "MIT",
+   "licenseFile": "LICENSE",
+   "commit": "e693e0b84e3f57d405120542554c710a2e725934",
+   "category": "CMOS analog",
+   "targets": [
+    {
+     "id": "ota",
+     "deck": "tests/stack_start/ota.cir",
+     "about": "Operational transconductance amplifier"
+    },
+    {
+     "id": "mirror",
+     "deck": "examples/cell/mirror.cir",
+     "about": "Current mirror"
+    },
+    {
+     "id": "family",
+     "deck": "tests/dc/family.cir",
+     "about": "Nested .dc of a MOSFET"
+    },
+    {
+     "id": "nodeset",
+     "deck": "tests/prebias/nodeset.cir",
+     "about": "Bistable cell set by .nodeset"
+    },
+    {
+     "id": "nested",
+     "deck": "tests/hierarchy/nested.cir",
+     "about": "Nested subcircuits with parameters"
+    },
+    {
+     "id": "three",
+     "deck": "tests/magnetics/three.cir",
+     "about": "Three coupled windings"
+    }
+   ]
+  },
+  {
+   "id": "opa365-sallen-key",
+   "repo": "markkhusid/OPA365_Fig86_Sallen_Key",
+   "license": "MIT",
+   "licenseFile": "LICENSE",
+   "commit": "2c7da4ffeacaedbbe1ba49dd84ca2d7881b535f7",
+   "category": "op-amps",
+   "targets": [
+    {
+     "id": "fig86-ac-ideal",
+     "deck": "netlists/spice_nom/fig86_ac_ideal.cir",
+     "about": "OPA365 Sallen-Key, frequency response"
+    },
+    {
+     "id": "fig86-tran",
+     "deck": "results/tran/nom_ngspice/fig86_tran.cir",
+     "about": "OPA365 Sallen-Key, step"
+    }
+   ]
+  },
+  {
+   "id": "lt3010-supply",
+   "repo": "markkhusid/LT3010_5V_Supply",
+   "license": "MIT",
+   "licenseFile": "LICENSE",
+   "commit": "1c649ce98fc101d603c86e7f900085cbb1cac4f3",
+   "category": "power",
+   "targets": [
+    {
+     "id": "p5v-op",
+     "deck": "netlists/spice_nom/p5v_op.cir",
+     "about": "LT3010 regulator, operating point"
+    },
+    {
+     "id": "p5v-psrr",
+     "deck": "netlists/spice_nom/p5v_psrr.cir",
+     "about": "LT3010 regulator, supply rejection"
+    }
+   ]
+  },
+  {
+   "id": "motor-control",
+   "repo": "builtbyshailendra/motor-control-three-ways",
+   "license": "MIT",
+   "licenseFile": "LICENSE",
+   "commit": "31f31ec0d2f0ac05e11f726aadb1133a2a112342",
+   "category": "motor control",
+   "targets": [
+    {
+     "id": "linear",
+     "deck": "netlists/linear.cir",
+     "about": "DC motor and op-amp PI controller"
+    },
+    {
+     "id": "saturated",
+     "deck": "netlists/saturated.cir",
+     "about": "The same with a saturating drive"
+    },
+    {
+     "id": "antiwindup",
+     "deck": "netlists/antiwindup.cir",
+     "about": "The same with anti-windup"
+    }
+   ]
+  },
+  {
+   "id": "lm358-detector",
+   "repo": "blastdoor7/spice-experiments",
+   "license": "MIT",
+   "licenseFile": "LICENSE",
+   "commit": "babe83e41d72693d19ee7ded5ec44fdd8d1aa868",
+   "category": "op-amps",
+   "targets": [
+    {
+     "id": "lm358-emf-detector",
+     "deck": "opamps/lm358_emf_detector.cir",
+     "about": "EMF detector on an LM358 macromodel"
+    }
+   ]
+  },
+  {
+   "id": "circuit-lab",
+   "repo": "LaelaZorana/circuit-analysis-lab",
+   "license": "MIT",
+   "licenseFile": "LICENSE",
+   "commit": "516a9f4f7cc49a866f54b5a23895ce201bff7e8c",
+   "category": "textbook circuits",
+   "targets": [
+    {
+     "id": "bjt-ce-amp",
+     "deck": "netlists/bjt_ce_amp.cir",
+     "about": "Common-emitter amplifier"
+    },
+    {
+     "id": "cmos-inverter",
+     "deck": "netlists/cmos_inverter.cir",
+     "about": "CMOS inverter"
+    },
+    {
+     "id": "rectifier-halfwave",
+     "deck": "netlists/rectifier_halfwave.cir",
+     "about": "Half-wave rectifier"
+    },
+    {
+     "id": "opamp-lowpass",
+     "deck": "netlists/opamp_lowpass.cir",
+     "about": "Active low-pass"
+    }
+   ]
+  },
+  {
+   "id": "spicenn",
+   "repo": "thomasnormal/spicenn2",
+   "license": "MIT",
+   "licenseFile": "LICENSE",
+   "commit": "eac316c5a2636e13f2aaeaa2fb6b9f04b38d726a",
+   "category": "MOSFET networks",
+   "targets": [
+    {
+     "id": "xor-circuit",
+     "deck": "circuits/xor_circuit.cir",
+     "about": "XOR network of 421 parts"
+    },
+    {
+     "id": "cell-char",
+     "deck": "circuits/cell_char.cir",
+     "about": "Synapse cell"
+    },
+    {
+     "id": "nmos-cell",
+     "deck": "circuits/nmos_cell.cir",
+     "about": "NMOS cell"
+    },
+    {
+     "id": "relax1",
+     "deck": "circuits/relax1.cir",
+     "about": "Relaxation network"
+    }
+   ]
+  },
+  {
+   "id": "python-ngspice",
+   "repo": "scivision/python-ngspice",
+   "license": "MIT",
+   "licenseFile": "LICENSE",
+   "commit": "10522cbe9a36a35f6ee756cf9ac1810feefce52d",
+   "category": "rectifiers",
+   "targets": [
+    {
+     "id": "leddrop",
+     "deck": "ledDrop.net",
+     "about": "LED strings, current against voltage"
+    },
+    {
+     "id": "vdub",
+     "deck": "archive/vDub.net",
+     "about": "Voltage doubler"
+    },
+    {
+     "id": "vdubmult",
+     "deck": "archive/vDubMult.net",
+     "about": "Voltage multiplier"
+    },
+    {
+     "id": "vdubtry",
+     "deck": "archive/vDubTry.net",
+     "about": "Voltage multiplier, small signal"
+    }
+   ]
+  },
+  {
+   "id": "ngspice-lib",
+   "repo": "eduardobehr/ngspice-lib",
+   "license": "MIT",
+   "licenseFile": "LICENSE",
+   "commit": "3969d7483ba414d1e0476b5db6384fa61997725f",
+   "category": "behavioural blocks",
+   "targets": [
+    {
+     "id": "test-pid-transient",
+     "deck": "filters/pid/test_pid_transient.cir",
+     "about": "PID controller"
+    },
+    {
+     "id": "test-hysteresis",
+     "deck": "hysteresis/test_hysteresis.cir",
+     "about": "Hysteresis block"
+    },
+    {
+     "id": "test-wattmeter",
+     "deck": "measurement/wattmeters/test_wattmeter.cir",
+     "about": "Wattmeter"
+    },
+    {
+     "id": "test-imosfet",
+     "deck": "switches/ideal_mosfet/test_IMOSFET.cir",
+     "about": "Ideal MOSFET switch"
+    }
+   ]
+  },
+  {
+   "id": "voltwick",
+   "repo": "VideoGameOutlaw/voltwick",
+   "license": "MIT",
+   "licenseFile": "LICENSE",
+   "commit": "5897a495e7d3abdba4e1e3bd79c44329b9aad155",
+   "category": "textbook circuits",
+   "targets": [
+    {
+     "id": "bjt-amplifier",
+     "deck": "examples/bjt_amplifier.cir",
+     "about": "Bipolar amplifier"
+    },
+    {
+     "id": "ring-oscillator",
+     "deck": "examples/ring_oscillator.cir",
+     "about": "CMOS ring oscillator"
+    },
+    {
+     "id": "cmos-inverter",
+     "deck": "examples/cmos_inverter.cir",
+     "about": "CMOS inverter transfer curve"
+    }
+   ]
+  },
+  {
+   "id": "kicad-examples",
+   "repo": "bobc/kicad-simulation-examples",
+   "license": "MIT",
+   "licenseFile": "LICENSE",
+   "commit": "e7b1f16143600a280bcc6063236eaf4fb5571ad4",
+   "category": "KiCad exports",
+   "targets": [
+    {
+     "id": "ex1-trans-amp",
+     "deck": "ex1_trans_amp/ex1_trans_amp.cir",
+     "about": "Transistor amplifier"
+    }
+   ]
+  },
+  {
+   "id": "spiceanalyst",
+   "repo": "xdylanm/spiceanalyst",
+   "license": "MIT",
+   "licenseFile": "LICENSE",
+   "commit": "f4abd55a67fdca235b74a57b01f84986e11c1b94",
+   "category": "KiCad exports",
+   "targets": [
+    {
+     "id": "hier",
+     "deck": "tests/assets/hier/_spice/hier.cir",
+     "about": "Hierarchical sheet with transistors and diodes"
+    }
+   ]
+  },
+  {
+   "id": "mic-amp",
+   "repo": "Anuragop93/SI-Analog_IC-2026-Anurag_Panigrahi",
+   "license": "MIT",
+   "licenseFile": "LICENSE",
+   "commit": "f2402716e68290f579a5a7c3dc384fb61f6c6525",
+   "category": "op-amps",
+   "targets": [
+    {
+     "id": "tb-mic-amp-1pole",
+     "deck": "spice/TB_mic_amp_1pole.sp",
+     "about": "Microphone amplifier, one-pole op-amp"
+    }
+   ]
+  },
+  {
+   "id": "uqspice",
+   "repo": "karylsienn/PyUQSpice",
+   "license": "MIT",
+   "licenseFile": "LICENSE",
+   "commit": "d3c78a73545244427b8171588459c739a5fe3d38",
+   "category": "filters",
+   "targets": [
+    {
+     "id": "emi-filter",
+     "deck": "examples/emi_filter.cir",
+     "about": "EMI filter"
+    }
+   ]
+  },
+  {
+   "id": "spice-pedals",
+   "repo": "thecowgoesmoo/SPICEyPedals",
+   "license": "MIT",
+   "licenseFile": "LICENSE",
+   "commit": "60f67a6fdb14b9d7c83630b1cade358bfdd4e638",
+   "category": "guitar pedals",
+   "targets": [
+    {
+     "id": "toronto",
+     "deck": "PartModels/modelos_subckt/TORONTO.CIR",
+     "about": "Switched-capacitor modulator, 103 parts"
+    }
+   ]
+  },
+  {
+   "id": "buck-converter",
+   "repo": "Lakshan-D/spacecraft-buck-converter",
+   "license": "MIT",
+   "licenseFile": "LICENSE",
+   "commit": "f5ffd2f332e02cdea1c761027ab57454b35eaa59",
+   "category": "power",
+   "targets": [
+    {
+     "id": "buck-open-loop",
+     "deck": "spice/buck_open_loop.cir",
+     "about": "Buck converter, open loop"
+    }
+   ]
+  }
+ ],
+ "own": [
+  {
+   "id": "bjt-area",
+   "deck": "bjt_area.cir",
+   "about": "A current mirror whose output transistor is four times the size"
+  },
+  {
+   "id": "bjt-base-push",
+   "deck": "bjt_base_push.cir",
+   "about": "2N3904 with the vendor's full card: RBM, XTF, XTB and XCJC included"
+  },
+  {
+   "id": "bjt-gummel",
+   "deck": "bjt_gummel.cir",
+   "about": "NPN Gummel plot, with leakage, high-level injection and resistances"
+  },
+  {
+   "id": "bjt-hot",
+   "deck": "bjt_hot.cir",
+   "about": "A diode-connected transistor at 85 degrees"
+  },
+  {
+   "id": "bjt-saturated-switch",
+   "deck": "bjt_saturated_switch.cir",
+   "about": "A saturated switch: storage time and Miller charge"
+  },
+  {
+   "id": "gear-buck",
+   "deck": "gear_buck.cir",
+   "about": "Gear on a switching buck stage with a freewheeling diode"
+  },
+  {
+   "id": "gear-rectifier",
+   "deck": "gear_rectifier.cir",
+   "about": "Gear on a bridge rectifier with junction charge"
+  },
+  {
+   "id": "gear-rlc",
+   "deck": "gear_rlc.cir",
+   "about": "Gear on a ringing tank: the method's own damping has to stay inside the limit"
+  },
+  {
+   "id": "gear-stiff",
+   "deck": "gear_stiff.cir",
+   "about": "Gear on time constants a million apart"
+  },
+  {
+   "id": "mos-body-pmos",
+   "deck": "mos_body_pmos.cir",
+   "about": "Level 1 PMOS with its bulk above its source, gate swept"
+  },
+  {
+   "id": "mos-bulk-diode",
+   "deck": "mos_bulk_diode.cir",
+   "about": "The bulk diode of a MOSFET, forward biased"
+  },
+  {
+   "id": "mos-default-size",
+   "deck": "mos_default_size.cir",
+   "about": "A MOSFET with no W and L"
+  },
+  {
+   "id": "mos-output",
+   "deck": "mos_output.cir",
+   "about": "Level 1 NMOS, output curves"
+  },
+  {
+   "id": "mos-oxide",
+   "deck": "mos_oxide.cir",
+   "about": "A MOSFET whose KP and gate charge follow from TOX and UO"
+  },
+  {
+   "id": "mos-ring",
+   "deck": "mos_ring.cir",
+   "about": "Three CMOS inverters in a ring, started off balance"
+  },
+  {
+   "id": "opamp-buffer",
+   "deck": "opamp_buffer.cir",
+   "about": "Two-stage Miller op-amp as a unity-gain buffer: operating point, gain and a step"
+  },
+  {
+   "id": "opamp-inverting",
+   "deck": "opamp_inverting.cir",
+   "about": "Bipolar op-amp, inverting by ten: operating point, gain, noise and a sine"
+  },
+  {
+   "id": "opamp-macro-schmitt",
+   "deck": "opamp_macro_schmitt.cir",
+   "about": "Op-amp macromodel with a rail clamp, as a comparator with hysteresis"
+  },
+  {
+   "id": "opamp-open-loop",
+   "deck": "opamp_open_loop.cir",
+   "about": "The same op-amp with its loop open at signal frequencies, closed at DC by a large RL"
+  },
+  {
+   "id": "opamp-unity-5v",
+   "deck": "opamp_unity_5v.cir",
+   "about": "The workbench's two-stage op-amp on 5 V with its output tied to its inverting input"
+  },
+  {
+   "id": "tol-diode-chain",
+   "deck": "tol_diode_chain.cir",
+   "about": "Twenty diodes in series, from far away"
+  },
+  {
+   "id": "tol-floating-high-z",
+   "deck": "tol_floating_high_z.cir",
+   "about": "A node held only by gigaohms: gmin must not show"
+  },
+  {
+   "id": "tol-long-settle",
+   "deck": "tol_long_settle.cir",
+   "about": "A charge that has to last ten thousand steps"
+  },
+  {
+   "id": "tol-small-step",
+   "deck": "tol_small_step.cir",
+   "about": "A microvolt step on ten volts"
+  },
+  {
+   "id": "tol-wide-range",
+   "deck": "tol_wide_range.cir",
+   "about": "Kiloamps beside picoamps in one matrix"
+  }
+ ]
+}

@@ -1,0 +1,9 @@
+* Level 1 PMOS with its bulk above its source, gate swept
+VDD vdd 0 3
+VB b 0 4
+VG g 0 3
+RD d 0 10k
+M1 d g vdd b PM W=20u L=2u
+.model PM PMOS(LEVEL=1 VTO=-0.7 KP=50u LAMBDA=0.02 GAMMA=0.5 PHI=0.65)
+.dc VG 0 3 0.05
+.end

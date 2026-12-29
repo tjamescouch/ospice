@@ -1,0 +1,8 @@
+* Gear on a ringing tank: the method's own damping has to stay inside the limit
+V1 in 0 PULSE(0 1 1u 10n 10n 50u 100u)
+R1 in a 10
+L1 a out 10u
+C1 out 0 1n
+.option method=gear
+.tran 20n 20u
+.end

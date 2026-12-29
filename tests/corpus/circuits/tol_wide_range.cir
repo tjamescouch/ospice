@@ -1,0 +1,9 @@
+* Kiloamps beside picoamps in one matrix
+V1 a 0 1000
+R1 a 0 0.1
+R2 a b 1t
+R3 b 0 1t
+I1 0 c 1p
+R4 c 0 1k
+.op
+.end

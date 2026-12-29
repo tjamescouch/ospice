@@ -1,0 +1,9 @@
+* A saturated switch: storage time and Miller charge
+VCC vcc 0 5
+VIN in 0 PULSE(0 5 20n 2n 2n 200n 500n)
+RB in b 4.7k
+RC vcc c 1k
+Q1 c b 0 QN
+.model QN NPN(IS=1e-14 BF=200 BR=3 VAF=75 CJE=8p VJE=0.75 MJE=0.33 CJC=4p VJC=0.75 MJC=0.33 TF=0.4n TR=50n)
+.tran 1n 500n
+.end

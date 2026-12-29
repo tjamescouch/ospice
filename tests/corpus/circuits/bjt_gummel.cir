@@ -1,0 +1,7 @@
+* NPN Gummel plot, with leakage, high-level injection and resistances
+VB b 0 0.6
+VC c 0 2
+Q1 c b 0 QN
+.model QN NPN(IS=1e-15 BF=150 BR=4 NF=1.0 NR=1.0 VAF=80 VAR=10 IKF=20m IKR=5m ISE=1e-14 NE=1.6 ISC=1e-13 NC=1.8 RB=100 RC=5 RE=0.5)
+.dc VB 0.3 0.95 0.01
+.end

@@ -1,0 +1,13 @@
+* Gear on a switching buck stage with a freewheeling diode
+VIN in 0 12
+VG g 0 PULSE(0 12 0 20n 20n 2.5u 10u)
+S1 in sw g 0 SW
+D1 0 sw DF
+L1 sw out 22u
+C1 out 0 22u
+RL out 0 2
+.model SW SW(VT=6 VH=0.5 RON=0.05 ROFF=1meg)
+.model DF D(IS=1e-9 N=1.05 RS=0.02)
+.option method=gear
+.tran 130n 200u
+.end

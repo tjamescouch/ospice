@@ -1,0 +1,8 @@
+* A MOSFET whose KP and gate charge follow from TOX and UO
+VDD vdd 0 3
+VG g 0 PULSE(0 3 1.03n 1n 1n 20n 50n)
+RD vdd d 10k
+M1 d g 0 0 NM W=10u L=1u
+.model NM NMOS(LEVEL=1 VTO=0.7 TOX=10n UO=600 CGSO=0.2n CGDO=0.2n)
+.tran 100p 60n
+.end

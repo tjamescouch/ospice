@@ -1,0 +1,20 @@
+* The workbench's two-stage op-amp on 5 V with its output tied to its inverting input
+Vdd vdd 0 5
+Vcm inp 0 DC 2.5 AC 1
+Ib vdd nb 20u
+M8 nb nb 0 0 nch W=10u L=1u
+M5 t nb 0 0 nch W=20u L=1u
+M1 x out t 0 nch W=40u L=1u
+M2 y inp t 0 nch W=40u L=1u
+M3 x x vdd vdd pch W=20u L=1u
+M4 y x vdd vdd pch W=20u L=1u
+M6 out y vdd vdd pch W=100u L=1u
+M7 out nb 0 0 nch W=50u L=1u
+Rz y z 3k
+Cc z out 1.6p
+CL out 0 5p
+.model nch NMOS (VTO=0.7 KP=120u LAMBDA=0.02 CGSO=1.2n CGDO=0.3n)
+.model pch PMOS (VTO=-0.8 KP=40u LAMBDA=0.03 CGSO=1.2n CGDO=0.3n)
+.op
+.ac dec 10 1k 1g
+.end

@@ -1,0 +1,8 @@
+* A diode-connected transistor at 85 degrees
+VCC vcc 0 5
+R1 vcc b 10k
+Q1 b b 0 QN
+.model QN NPN(IS=1e-15 BF=100)
+.temp 85
+.op
+.end

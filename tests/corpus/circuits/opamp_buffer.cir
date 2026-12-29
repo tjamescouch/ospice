@@ -1,0 +1,22 @@
+* Two-stage Miller op-amp as a unity-gain buffer: operating point, gain and a step
+VDD vdd 0 1.8
+VSS vss 0 0
+IB vdd bias 20u
+VIN inp 0 DC 0.9 AC 1 PULSE(0.8 1.0 1u 10n 10n 5u 10u)
+M8 bias bias vss vss NM W=10u L=1u
+M5 tail bias vss vss NM W=20u L=1u
+M1 d1 out tail vss NM W=20u L=1u
+M2 d2 inp tail vss NM W=20u L=1u
+M3 d1 d1 vdd vdd PM W=20u L=1u
+M4 d2 d1 vdd vdd PM W=20u L=1u
+M6 out d2 vdd vdd PM W=80u L=1u
+M7 out bias vss vss NM W=40u L=1u
+CC d2 z 2p
+RZ z out 1k
+CL out 0 5p
+.model NM NMOS(LEVEL=1 VTO=0.45 KP=200u LAMBDA=0.05 GAMMA=0.4 PHI=0.7)
+.model PM PMOS(LEVEL=1 VTO=-0.45 KP=80u LAMBDA=0.08 GAMMA=0.4 PHI=0.7)
+.op
+.ac dec 10 1k 1g
+.tran 10n 10u
+.end

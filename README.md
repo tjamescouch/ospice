@@ -141,6 +141,7 @@ Preset 14 is a 12 V to 3.3 V buck converter whose controller is `sel/buck.sel`, 
 | `viewer/digital.mjs`, `viewer/owaveform.mjs` | `.digital`: the bridge between solver and Verilog kernel; `owaveform` 0.2.0, bundled by `vendor/owaveform` |
 | `sel/buck.sel`, `buck.py`, `viewer/buck.cir` | the buck's controller, what compiles it to Verilog, and the deck that holds both |
 | `viewer/index.html` | zero-dependency monochrome SPICE workbench and WebGPU phosphor ensemble viewer |
+| `tests/corpus/` | other people's MIT-licensed SPICE projects, and reference circuits of our own, against ngspice |
 | `tests/ngspice_oracle.py`, `tests/fuzz_decks.py` | batch ngspice runner and the seeded 250-deck generator behind `tests/test_ngspice.py` |
 
 ## What ngspice checks
@@ -162,5 +163,29 @@ Both simulators are set to the same `kT/q`: ngspice uses the 2014 CODATA constan
 `tests/test_mosfet.py`, `tests/test_gummel_poon.py` and `tests/test_flicker.py` hold the Level-1 body
 effect, the full BJT model and 1/f noise (`KF`, `AF`, and `NLEV` 0 to 3 on a MOSFET) to the same limits. Nothing here covers `CBS` or
 bulk junction current (ospice has neither), the `LEVEL=44` equations (ngspice has no such model), `PULSE` with zero rise or fall time, `.ic`, `.subckt`, `.sens`, temperatures other
-than 27 C, or circuits that oscillate on their own. The WebGPU ensemble is checked
+than 27 C, or circuits that oscillate on their own; the corpus below has some of these. The WebGPU ensemble is checked
 separately, and `tests/test_mc.py` compares a few of the `.mc` trials with ngspice.
+
+### Other people's circuits
+
+```bash
+.venv/bin/python tests/corpus/corpus.py                    # all of them; --filter spicesharp for some
+```
+
+`tests/corpus/manifest.json` names SPICE decks from MIT-licensed projects on GitHub, each pinned to a
+commit, and reference circuits of our own (`tests/corpus/circuits`): op-amps, stiff and switching
+transients, extreme values, MOSFET and BJT models. The runner downloads the decks to `.cache/corpus`,
+solves each with ngspice and with both engines, and applies the limits above, with `.tran` compared at every
+time ospice prints. The projects were chosen because they hold complete circuits that ngspice can judge,
+whether or not ospice gets them right. ngspice judges a transient only if a
+step limit four times shorter moves its own answer by less than half the limit.
+
+`tests/corpus/baseline.json` records how each deck fares in each engine: `ok`, `wrong` (an answer that is not
+ngspice's), `refused` (ospice says that it cannot read the deck), `unsolved`, `crash` or `timeout`. **Many are
+not `ok`**, and the report lists every one with its first difference. A run fails if any deck does worse than
+recorded, and also if one does better, until `--update-baseline` records it.
+
+Downloaded decks are untrusted, and ngspice runs shell commands from a deck's `.control` block and from
+comments that start with `*#`. The runner removes both, keeping only the analyses they ask for, and refuses
+parts that read files. `.github/workflows/corpus.yml` runs the corpus every night and on pull requests that
+touch an engine or the corpus.

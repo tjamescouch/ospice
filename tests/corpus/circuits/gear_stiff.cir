@@ -1,0 +1,11 @@
+* Gear on time constants a million apart
+V1 in 0 PULSE(0 5 1u 1n 1n 500u 1m)
+R1 in a 1
+C1 a 0 1n
+R2 a b 1k
+C2 b 0 1u
+R3 b c 10
+C3 c 0 10p
+.option method=gear
+.tran 2u 900u
+.end
