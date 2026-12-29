@@ -61,6 +61,15 @@ mos_gm(vgs, vds, vbs, vt, kp, lam, gam, phi)  = '[vgs] mos_ids(vgs, vds, vbs, vt
 mos_gds(vgs, vds, vbs, vt, kp, lam, gam, phi) = '[vds] mos_ids(vgs, vds, vbs, vt, kp, lam, gam, phi)
 mos_gmb(vgs, vds, vbs, vt, kp, lam, gam, phi) = '[vbs] mos_ids(vgs, vds, vbs, vt, kp, lam, gam, phi)
 
+-- Channel thermal noise conductance for NLEV = 3: the noise is (8/3) k T times this, which is right in
+-- the linear region too, where (8/3) k T g_m falls to zero.
+mos_gn_fwd(vgst, vds_pos, kp) =
+  (vgst > 0.0) * kp * vgst * (1.0 + a + a * a) / (1.0 + a)
+  where a = max(0.0, 1.0 - vds_pos / max(vgst, 1e-9))
+mos_gn(vgs, vds, vbs, vt, kp, gam, phi) =
+  (vds >= 0.0) * mos_gn_fwd(vgs - mos_vt(vbs, vt, gam, phi), max(0.0, vds), kp) +
+  (vds <  0.0) * mos_gn_fwd(vgs - vds - mos_vt(vbs - vds, vt, gam, phi), max(0.0, 0.0 - vds), kp)
+
 -- 3. Shichman-Hodges Junction FET (JFET, NJF / PJF):
 --    Caller passes pol * V_gs, pol * V_ds (pol = +1 NJF with Vto < 0; -1 PJF with pol*Vto < 0).
 jfet_fwd(vgst, vds_pos, beta, lam) =

@@ -14,7 +14,7 @@ const TRAN_RELTOL = 2e-5, INTERP_RELTOL = 1e-3, Q_FLOOR = 1e-18;
 const VT_NOM = (BOLTZMANN_K * TEMP_K) / Q_ELEM;
 const NO_BREAKDOWN = [100, 0, 0]; // bv, ibv, hasBv for diode_i_z
 const EKV_LEVEL = 44; // .model LEVEL that selects the EKV-style MOSFET; anything else is Level 1
-const EPS_OX = 3.9 * 8.8541878128e-12;
+const EPS_OX = 3.9 * 8.854214871e-12; // SPICE's value, 3e-6 above the physical one
 const GMIN_DEFAULT = 1e-12;
 const SUFFIX = {
   meg: 1e6, mil: 25.4e-6, t: 1e12, g: 1e9, x: 1e6, k: 1e3,
@@ -413,17 +413,22 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
     const bv = mp.bv ?? 0;
     return [mp.is ?? 1e-14, (mp.n ?? 1) * VT_NOM, mp.tt ?? 0, mp.cjo ?? mp.cj0 ?? 0, mp.vj ?? mp.pb ?? 1, mp.m ?? mp.mj ?? 0.5, bv > 0 ? bv : 100, mp.ibv ?? 1e-3, bv > 0 ? 1 : 0];
   });
+  // Width, length, and oxide capacitance per area (0 when the model gives none).
+  const mosSize = el => {
+    const mp = deck.models[el.model]?.params || {};
+    return [el.extra?.w ?? mp.w ?? 10e-6, Math.max(1e-12, el.extra?.l ?? mp.l ?? 1e-6), mp.cox ?? (mp.tox > 0 ? EPS_OX / mp.tox : 0)];
+  };
   const mosParams = memo(el => {
     const m = deck.models[el.model] || {type: 'nmos', params: {}};
     const pol = m.type === 'pmos' ? -1 : 1, mp = m.params;
     const vtRaw = mp.vto ?? mp.vt0 ?? 0.7 * pol;
     const vt = pol < 0 && vtRaw < 0 ? Math.abs(vtRaw) : pol * vtRaw;
-    const w = el.extra?.w ?? mp.w ?? 10e-6, l = Math.max(1e-12, el.extra?.l ?? mp.l ?? 1e-6);
+    const [w, l, coxArea] = mosSize(el);
     const kp = (mp.kp ?? 1.2e-4) * (w / l), lam = mp.lambda ?? 0;
     const caps = {cgs: (mp.cgs ?? 0) + (mp.cgso ?? 0) * w, cgd: (mp.cgd ?? 0) + (mp.cgdo ?? 0) * w, cbd: [mp.cbd ?? 0, mp.pb ?? 0.8, mp.mj ?? 0.5]};
     if (mp.level !== EKV_LEVEL) return {pol, ekv: false, channel: [vt, kp, lam, mp.gamma ?? 0, mp.phi ?? 0.6], charge: null, ...caps};
     const phi = mp.phi ?? 0.7, gam = mp.gamma ?? 0.5, eta = mp.eta ?? 0;
-    const cox = (mp.cox ?? (mp.tox > 0 ? EPS_OX / mp.tox : 0)) * w * l, ivc = mp.ucrit > 0 ? 1 / (mp.ucrit * l) : 0;
+    const cox = coxArea * w * l, ivc = mp.ucrit > 0 ? 1 / (mp.ucrit * l) : 0;
     return {pol, ekv: true, channel: [vt, phi, gam, kp, lam, eta, ivc, VT_NOM], charge: cox > 0 ? [vt, phi, gam, eta, cox, VT_NOM] : null, ...caps};
   });
   // pol * [Vg, Vd, Vs, Vb], and the nodes in the same order.
@@ -440,12 +445,26 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
     const gm = SEL.mos_gm(...a), gds = SEL.mos_gds(...a), gmb = SEL.mos_gmb(...a);
     return [m.pol * SEL.mos_ids(...a), [gm, gds, -(gm + gds + gmb), gmb]];
   };
-  // Channel thermal noise density, A^2/Hz.
+  // Flicker noise as [a, b]: density a / f^b in A^2/Hz, from the model's KF and AF.
+  const flicker = (el, current) => {
+    const mp = deck.models[el.model]?.params || {};
+    return [(mp.kf ?? 0) * Math.abs(current) ** (mp.af ?? 1), 1];
+  };
+  // Channel noise: thermal density in A^2/Hz, then flicker as above.
   const mosNoise = (el, x) => {
-    const m = mosParams(el);
-    if (!m.ekv) return (8 / 3) * BOLTZMANN_K * TEMP_K * Math.abs(mosChannel(el, x)[1][0]);
-    const [vt, phi, gam, beta, , eta, , ut] = m.channel;
-    return 4 * BOLTZMANN_K * TEMP_K * SEL.ekv_gn(...mosBias(el, x, m.pol), vt, phi, gam, beta, eta, ut);
+    const m = mosParams(el), [ids, [gm]] = mosChannel(el, x), mp = deck.models[el.model]?.params || {}, nlev = mp.nlev ?? 2;
+    let thermal = (8 / 3) * BOLTZMANN_K * TEMP_K * Math.abs(gm);
+    if (m.ekv) {
+      const [vt, phi, gam, beta, , eta, , ut] = m.channel;
+      thermal = 4 * BOLTZMANN_K * TEMP_K * SEL.ekv_gn(...mosBias(el, x, m.pol), vt, phi, gam, beta, eta, ut);
+    } else if (nlev === 3) {
+      const [vg, vd, vs, vb] = mosBias(el, x, m.pol), [vt, kp, , gam, phi] = m.channel;
+      thermal = (8 / 3) * BOLTZMANN_K * TEMP_K * SEL.mos_gn(vg - vs, vd - vs, vb - vs, vt, kp, gam, phi);
+    }
+    const [w, l, coxArea] = mosSize(el), cox = coxArea || EPS_OX / 1e-7; // SPICE assumes 100 nm of oxide if not told
+    if (nlev >= 2) return [thermal, ((mp.kf ?? 0) * gm * gm) / (cox * w * l), mp.af ?? 1];
+    const [a, b] = flicker(el, ids);
+    return [thermal, a / (cox * l * (nlev === 1 ? w : l)), b];
   };
   const jfetParams = memo(mname => {
     const m = deck.models[mname] || {type: 'njf', params: {}};
@@ -952,25 +971,26 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
     const freq = freqGrid(sk, pts, fstart, fstop), nTot = freq.length;
     const outI = nodeIdx[outNode], eR = new Float64Array(dim), eI = new Float64Array(dim);
     eR[outI] = 1;
+    // Each source as [from, to, white, a, b]: current noise white + a / f^b, in A^2/Hz.
     const sources = [];
     for (const el of deck.elements) {
       const i1 = el.nodes?.[0] ? (nodeIdx[el.nodes[0]] ?? -1) : -1, i2 = el.nodes?.[1] ? (nodeIdx[el.nodes[1]] ?? -1) : -1;
-      if (el.kind === 'R') sources.push([i1, i2, (4 * BOLTZMANN_K * TEMP_K) / Math.max(1e-15, el.val)]);
+      if (el.kind === 'R') sources.push([i1, i2, (4 * BOLTZMANN_K * TEMP_K) / Math.max(1e-15, el.val), 0, 1]);
       else if (el.kind === 'D') {
         const [Is, nVt, , , , , bv, ibv, hasBv] = diodeParams(el.model);
         const id = Math.abs(SEL.diode_i_z(vNode(xOp, el.nodes[0]) - vNode(xOp, el.nodes[1]), Is, nVt, bv, ibv, hasBv, 0));
-        sources.push([i1, i2, 2 * Q_ELEM * id]);
+        sources.push([i1, i2, 2 * Q_ELEM * id, ...flicker(el, id)]);
       } else if (el.kind === 'M') {
-        sources.push([nodeIdx[el.nodes[0]] ?? -1, nodeIdx[el.nodes[2]] ?? -1, mosNoise(el, xOp)]);
+        sources.push([nodeIdx[el.nodes[0]] ?? -1, nodeIdx[el.nodes[2]] ?? -1, ...mosNoise(el, xOp)]);
       } else if (el.kind === 'J') {
         const [nd, ng, ns] = el.nodes, [pol, vto, beta, lam] = jfetParams(el.model);
-        const gm = SEL.jfet_gm(pol * (vNode(xOp, ng) - vNode(xOp, ns)), pol * (vNode(xOp, nd) - vNode(xOp, ns)), vto, beta, lam, 0);
-        sources.push([nodeIdx[nd] ?? -1, nodeIdx[ns] ?? -1, (8 / 3) * BOLTZMANN_K * TEMP_K * Math.abs(gm)]);
+        const a = [pol * (vNode(xOp, ng) - vNode(xOp, ns)), pol * (vNode(xOp, nd) - vNode(xOp, ns)), vto, beta, lam, 0];
+        sources.push([nodeIdx[nd] ?? -1, nodeIdx[ns] ?? -1, (8 / 3) * BOLTZMANN_K * TEMP_K * Math.abs(SEL.jfet_gm(...a)), ...flicker(el, SEL.jfet_ids(...a))]);
       } else if (el.kind === 'Q') {
         const [nc, nb, ne] = el.nodes, {pol, currents} = bjtParams(el.model);
         const [ic, ib] = SEL.bjt_currents(...bjtBias(el, xOp, pol), ...currents, 0).map(Math.abs);
-        sources.push([nodeIdx[nc] ?? -1, nodeIdx[ne] ?? -1, 2 * Q_ELEM * ic]);
-        sources.push([nodeIdx[nb] ?? -1, nodeIdx[ne] ?? -1, 2 * Q_ELEM * ib]);
+        sources.push([nodeIdx[nc] ?? -1, nodeIdx[ne] ?? -1, 2 * Q_ELEM * ic, 0, 1]);
+        sources.push([nodeIdx[nb] ?? -1, nodeIdx[ne] ?? -1, 2 * Q_ELEM * ib, ...flicker(el, ib)]);
       }
     }
     const onoise = new Float64Array(nTot), inoise = new Float64Array(nTot);
@@ -981,10 +1001,10 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
       lu.factor(Jdc, Cac.map(c => w * c));
       const [ar, ai] = lu.solve(eR, eI, true);
       let sv = 0;
-      for (const [n1, n2, si] of sources) {
+      for (const [n1, n2, white, a, b] of sources) {
         const zr = (n1 >= 0 ? ar[n1] : 0) - (n2 >= 0 ? ar[n2] : 0);
         const zi = (n1 >= 0 ? ai[n1] : 0) - (n2 >= 0 ? ai[n2] : 0);
-        sv += (zr * zr + zi * zi) * si;
+        sv += (zr * zr + zi * zi) * (white + a / freq[k] ** b);
       }
       onoise[k] = Math.sqrt(Math.max(0, sv));
       if (vinName && vinName in branchIdx) {
