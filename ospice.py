@@ -257,6 +257,7 @@ class Deck:
     params: dict[str, float]
     ic: dict[str, float] = field(default_factory=dict)
     options: dict[str, str] = field(default_factory=dict)
+    optimize: tuple[list[Any], list[Any]] | None = None     # parts and targets, see optimize.py
 
 
 def _parse_source_spec(rest: str, params: dict[str, float]) -> tuple[float, float, float, WaveformSpec | None]:
@@ -418,6 +419,7 @@ def parse_deck(text: str) -> Deck:
     options: dict[str, str] = {}
     subckts: dict[str, tuple[list[str], list[str]]] = {}
     top_elem_lines: list[str] = []
+    optimize: tuple[list[Any], list[Any]] | None = None
 
     cur_sub: tuple[str, list[str], list[str]] | None = None
     for line in joined:
@@ -460,6 +462,10 @@ def parse_deck(text: str) -> Deck:
                 if m:
                     mpars = {k.lower(): parse_val(v, params) for k, v in re.findall(r"([A-Za-z_]\w*)\s*=\s*([^\s,)]+)", m.group(3))}
                     models[m.group(1).lower()] = (m.group(2).lower(), mpars)
+            elif cmd in (".optimize", ".optimise"):
+                from optimize import parse
+                parts, targets = parse(line, params)
+                optimize = ((optimize or ([], []))[0] + parts, (optimize or ([], []))[1] + targets)
             elif cmd == ".op":
                 analyses.append(("op", ()))
             elif cmd == ".dc" and len(toks) >= 5:
@@ -489,7 +495,7 @@ def parse_deck(text: str) -> Deck:
     elements = [_parse_elem_line(l, params) for l in expanded]
     if not analyses:
         analyses.append(("op", ()))
-    return Deck(title=title, elements=elements, models=models, analyses=analyses, params=params, ic=ic, options=options)
+    return Deck(title=title, elements=elements, models=models, analyses=analyses, params=params, ic=ic, options=options, optimize=optimize)
 
 
 # ---- 3. Modified Nodal Analysis (MNA) Solver + Adjoint Sensitivity & Noise --------------------------------------
@@ -1397,8 +1403,11 @@ class MNACircuit:
 
 def simulate(deck_or_text: Deck | str, gmin: float = GMIN_DEFAULT) -> dict[str, Any]:
     deck = parse_deck(deck_or_text) if isinstance(deck_or_text, str) else deck_or_text
-    ckt = MNACircuit(deck, gmin=gmin)
     results: dict[str, Any] = {}
+    if deck.optimize:
+        from optimize import optimize
+        deck, results["optimize"] = optimize(deck)
+    ckt = MNACircuit(deck, gmin=gmin)
     for kind, args in deck.analyses:
         if kind == "op":
             x, _, kcl, iters = ckt.solve_nr()

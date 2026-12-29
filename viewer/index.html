@@ -28,11 +28,11 @@ main.wide-schem{grid-template-columns:560px 1fr}
 #deck{width:100%;height:100%;background:#020202;color:#e5e5e5;border:0;outline:0;resize:none;padding:11px 13px;font:11.5px/1.52 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;tab-size:2}
 #bottom-left{display:grid;grid-template-rows:26px 1fr;border-top:1px solid #1c1c1c;min-height:0;background:#000}
 #schem-box{width:100%;height:100%;overflow:hidden;position:relative}
-#op-box{width:100%;height:100%;overflow:auto;padding:8px 12px;font-size:11px;color:#999;display:none}
-#op-box table{width:100%;border-collapse:collapse;margin-bottom:10px}
-#op-box th{text-align:left;color:#666;font-weight:500;padding:2px 0;border-bottom:1px solid #222}
-#op-box td{padding:2px 4px 2px 0;border-bottom:1px solid #111}
-#op-box td.r{text-align:right;color:#e5e5e5}
+#op-box,#opt-box{width:100%;height:100%;overflow:auto;padding:8px 12px;font-size:11px;color:#999;display:none}
+#op-box table,#opt-box table{width:100%;border-collapse:collapse;margin-bottom:10px}
+#op-box th,#opt-box th{text-align:left;color:#666;font-weight:500;padding:2px 0;border-bottom:1px solid #222}
+#op-box td,#opt-box td{padding:2px 4px 2px 0;border-bottom:1px solid #111}
+#op-box td.r,#opt-box td.r{text-align:right;color:#e5e5e5}
 #right{display:grid;grid-template-rows:32px 30px 1fr;background:#000;min-height:0}
 #view-tabs{display:flex;align-items:center;gap:6px;padding:0 12px;border-bottom:1px solid #161616;background:#030303;overflow-x:auto}
 .vtab{background:transparent;border:1px solid transparent;color:#888;padding:2px 9px;font-size:11px;letter-spacing:.6px}
@@ -65,6 +65,8 @@ footer{display:flex;align-items:center;justify-content:space-between;padding:0 1
       <option value="transformer">08 · Coupled Transformer Step-Up Pulse (.tran K)</option>
       <option value="rlc_band">09 · RLC Resonant Bandpass (.ac + Noise/Sens)</option>
       <option value="jfet_amp">10 · JFET Common-Source Preamp (.tran)</option>
+      <option value="cheby_opt">11 · 4th-Order Chebyshev Filter, Sized (.optimize)</option>
+      <option value="opamp_opt">12 · CMOS Op-Amp Compensation, Sized (.optimize)</option>
     </select>
     <button id="runBtn" class="primary" title="Simulate deck (Cmd/Ctrl + Enter)">RUN</button>
     <button id="fitBtn" title="Reset zoom &amp; cursors">FIT</button>
@@ -77,7 +79,7 @@ footer{display:flex;align-items:center;justify-content:space-between;padding:0 1
     <section id="left">
       <div id="editor-wrap">
         <div class="pane-bar">
-          <span>SPICE NETLIST (.OP .DC .AC .TRAN .NOISE .SENS .SUBCKT)</span>
+          <span>NETLIST (.OP .DC .AC .TRAN .NOISE .SENS .OPTIMIZE)</span>
           <span>⌘↵ RUN</span>
         </div>
         <textarea id="deck" spellcheck="false" aria-label="SPICE netlist"></textarea>
@@ -87,11 +89,13 @@ footer{display:flex;align-items:center;justify-content:space-between;padding:0 1
           <div style="display:flex;gap:4px">
             <button id="tabSchem" class="active">SCHEMATIC</button>
             <button id="tabOp">DC .OP &amp; DEVICES</button>
+            <button id="tabOpt" style="display:none">OPTIMIZE</button>
           </div>
           <button id="expandSchemBtn" title="Toggle large schematic pane">EXPAND</button>
         </div>
         <div id="schem-box"></div>
         <div id="op-box"></div>
+        <div id="opt-box"></div>
       </div>
     </section>
 
@@ -131,8 +135,52 @@ footer{display:flex;align-items:center;justify-content:space-between;padding:0 1
 import {simulate, computeFFT} from './spice.mjs';
 import {renderSchematic} from './schematic.mjs';
 import {openDevice, openRun} from './solver.mjs';
+import {setValues, spiceNumber} from './deckedit.mjs';
 
 const PRESETS = {
+  cheby_opt: `* Two Sallen-Key stages sized into a 1 kHz Chebyshev low-pass with 1 dB of ripple
+Vin in 0 DC 0 AC 1
+R1 in a 10k
+R2 a b 10k
+C1 a s 10n
+C2 b 0 10n
+E1 s 0 b s 1e6
+R3 s c 10k
+R4 c d 10k
+C3 c out 10n
+C4 d 0 10n
+E2 out 0 d out 1e6
+* The gain of the ideal filter at six frequencies
+.optimize C1(100p..1u) C2(100p..1u) C3(100p..1u) C4(100p..1u)
++ target ac_db(v(out), 300)=0.868328 ac_db(v(out), 600)=0.266144
++ ac_db(v(out), 900)=0.940304 ac_db(v(out), 1k)=0
++ ac_db(v(out), 1.5k)=-20.58337 ac_db(v(out), 3k)=-48.355313
+.ac dec 40 10 100k
+.end`,
+  opamp_opt: `* Two-stage CMOS op-amp: size the compensation for 65 degrees at 10 MHz
+Vdd vdd 0 5
+Vcm inp 0 DC 2.5 AC 1
+* Feedback at dc only, so .ac sees the open loop
+Lfb out inn 1e6
+Cfb inn 0 1
+Ib vdd nb 20u
+M8 nb nb 0 0 nch W=10u L=1u
+M5 t nb 0 0 nch W=20u L=1u
+M1 x inn t 0 nch W=40u L=1u
+M2 y inp t 0 nch W=40u L=1u
+M3 x x vdd vdd pch W=20u L=1u
+M4 y x vdd vdd pch W=20u L=1u
+M6 out y vdd vdd pch W=100u L=1u
+M7 out nb 0 0 nch W=50u L=1u
+Rz y z 100
+Cc z out 0.2p
+CL out 0 5p
+.model nch NMOS(VTO=0.7 KP=120u LAMBDA=0.02 CGSO=1.2n CGDO=0.3n)
+.model pch PMOS(VTO=-0.8 KP=40u LAMBDA=0.03 CGSO=1.2n CGDO=0.3n)
+.optimize Rz(10..100k) Cc(50f..20p)
++ target pm(v(out))=65 ugf(v(out))=10meg ac_db(v(out), 100)>60
+.ac dec 40 10 1g
+.end`,
   bridge_zener: `* Full-Wave Diode Bridge + 5.1V Zener Shunt Regulator
 Vin ac_p ac_n SIN(0 9.5 120)
 Rsrc ac_p n1 10
@@ -288,8 +336,10 @@ const csvBtn = document.querySelector('#csvBtn');
 const ledgerEl = document.querySelector('#ledger');
 const schemBox = document.querySelector('#schem-box');
 const opBox = document.querySelector('#op-box');
+const optBox = document.querySelector('#opt-box');
 const tabSchem = document.querySelector('#tabSchem');
 const tabOp = document.querySelector('#tabOp');
+const tabOpt = document.querySelector('#tabOpt');
 const expandSchemBtn = document.querySelector('#expandSchemBtn');
 const leftEl = document.querySelector('#left');
 const mainGrid = document.querySelector('#mainGrid');
@@ -754,11 +804,53 @@ function populateXYSelectors() {
   if (keys.length >= 2) { xyX.value = keys[0]; xyY.value = keys.includes('v(out)') ? 'v(out)' : keys[1]; }
 }
 
+let sizing = null;                 // the worker, while a .optimize is running
+
 function runDeck() {
+  sizing?.terminate(); sizing = null;
   if (viewMode === 'mc') setViewMode('wave', false);
+  const text = deckEl.value;
+  tabOpt.style.display = 'none';
+  if (optBox.style.display === 'block') tabSchem.onclick();
+  if (!/^\s*\.optimi[sz]e\b/im.test(text)) { show(text); return; }
+  const fail = m => { ledgerEl.innerHTML = '<b style="color:#fff">ERROR:</b> '; ledgerEl.append(m); };
+  ledgerEl.textContent = '.optimize …';
+  const worker = sizing = new Worker('./worker.mjs', {type: 'module'});
+  worker.onerror = e => { if (sizing === worker) { sizing = null; fail(e.message || 'the worker did not start'); } };
+  worker.onmessage = ({data}) => {
+    if (sizing !== worker) return;
+    if (data.step) { ledgerEl.textContent = `.optimize · start ${data.step.start} · ${data.step.evaluations} evaluations · cost ${data.step.cost.toExponential(2)}`; return; }
+    worker.terminate(); sizing = null;
+    if (data.error) { fail(data.error); return; }
+    if (show(data.deck)) renderOptimize(text, data.result);
+  };
+  worker.postMessage({text});
+}
+
+function renderOptimize(text, res) {
+  const parts = Object.entries(res.values).map(([k, v]) => `<tr><td>${k.toUpperCase()}</td><td class="r">${spiceNumber(v)}</td></tr>`).join('');
+  const goals = res.targets.map(t => `<tr><td>${t.target.replace('<', '&lt;')}</td><td class="r">${Number(t.got.toPrecision(6))}</td><td class="r" style="color:${t.met ? '#e5e5e5' : '#f87171'}">${t.met ? 'met' : 'MISSED'}</td></tr>`).join('');
+  optBox.innerHTML = `
+    <div style="color:#666;margin-bottom:4px;letter-spacing:.8px">SIZED PARTS · ${res.evaluations} EVALUATIONS, ${res.starts} START${res.starts > 1 ? 'S' : ''}</div>
+    <table>${parts}</table>
+    <div style="color:#666;margin:8px 0 4px;letter-spacing:.8px">TARGETS</div>
+    <table>${goals}</table>
+    <button id="keepBtn" title="Replace the values in the netlist">WRITE VALUES INTO NETLIST</button> <span id="keepNote"></span>`;
+  optBox.querySelector('#keepBtn').onclick = () => {
+    if (deckEl.value !== text) { optBox.querySelector('#keepNote').textContent = 'The netlist has changed since: run it again.'; return; }
+    const {text: next, missing} = setValues(text, res.values);
+    deckEl.value = text = next;
+    optBox.querySelector('#keepNote').textContent = missing.length ? `Not written, inside a subcircuit: ${missing.join(', ')}` : 'Written.';
+  };
+  tabOpt.style.display = '';
+  tabOpt.onclick();
+}
+
+// Solve and draw a netlist, or a deck whose parts are already sized.
+function show(deck) {
   const t0 = performance.now();
   try {
-    currentRes = simulate(deckEl.value);
+    currentRes = simulate(deck, undefined, {sized: true});
     const ms = performance.now() - t0;
     const p = currentRes.primary;
     hiddenSigs.clear();
@@ -771,8 +863,10 @@ function runDeck() {
     updateMeasurements();
     ledgerEl.innerHTML = `sel/devices.sel · max |KCL|: <b>${(p.worstKcl ?? 0).toExponential(2)} A</b> · ${ms.toFixed(1)} ms`;
     drawCurrentView();
+    return true;
   } catch (err) {
     ledgerEl.innerHTML = `<b style="color:#fff">ERROR:</b> ${err.message}`;
+    return false;
   }
 }
 
@@ -886,8 +980,10 @@ csvBtn.onclick = () => {
   a.download = 'ospice-traces.csv'; a.click();
 };
 
-tabSchem.onclick = () => { tabSchem.classList.add('active'); tabOp.classList.remove('active'); schemBox.style.display = ''; opBox.style.display = 'none'; };
-tabOp.onclick = () => { tabOp.classList.add('active'); tabSchem.classList.remove('active'); schemBox.style.display = 'none'; opBox.style.display = 'block'; };
+for (const [tab, box, shown] of [[tabSchem, schemBox, ''], [tabOp, opBox, 'block'], [tabOpt, optBox, 'block']]) tab.onclick = () => {
+  for (const t of [tabSchem, tabOp, tabOpt]) t.classList.toggle('active', t === tab);
+  for (const b of [schemBox, opBox, optBox]) b.style.display = b === box ? shown : 'none';
+};
 expandSchemBtn.onclick = () => {
   const on = leftEl.classList.toggle('schem-focus');
   mainGrid.classList.toggle('wide-schem', on);

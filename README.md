@@ -41,6 +41,21 @@ to zero:
 | `COX` or `TOX` | oxide capacitance in F/m², or thickness in m | no channel charge |
 
 It follows the EKV formulation but is not EKV 2.6 or 3.0, so model cards for those need refitting.
+Level 1 has no channel charge: its gate capacitances are `CGS`/`CGD`/`CGSO`/`CGDO` only, and `TOX`, which adds
+them in other simulators, does nothing here.
+
+`.optimize` sizes parts until the deck meets its targets, and says which it missed:
+
+```spice
+.optimize Rz(10..100k) Cc(50f..20p) M1.W(1u..100u)
++ target pm(v(out))=65 ugf(v(out))=10meg ac_db(v(out), 100)>60
+```
+
+A part is an `R`, `C`, `L`, controlled-source gain, source DC value, or a MOSFET's `.W`/`.L`. Targets take
+`=`, `<` or `>`: `ac_db` and `ac_phase` at a frequency, `ugf` and `pm` (searched over the deck's `.ac` range),
+`dc`, and `tran` at a time. `=` counts as met within 0.1 dB, 0.5°, 1 % of a frequency or 0.1 % of a voltage. It
+searches from the deck's own values, then from seven more points; a miss means it found no answer, not
+that there is none.
 
 | File | What it is |
 | --- | --- |
@@ -49,9 +64,11 @@ It follows the EKV formulation but is not EKV 2.6 or 3.0, so model cards for tho
 | `sel/ensemble.sel` | 2,048-circuit nonlinear transient dynamics + KCL current-balance ledger |
 | `sel/live.sel` | WebGPU step and KCL ledger targets compiled by `sel2metal` |
 | `ospice.py` | SPICE netlist/subcircuit parser, MNA `.op`/`.dc`/`.ac`/`.tran`, and adjoint `.noise`/`.sens` |
+| `optimize.py`, `viewer/optimize.mjs` | `.optimize`: adjoint gradients and L-BFGS-B, in Python and in the browser |
 | `reference.py` | independent closed-form answers (Lambert-W, exact ODE, Bode transfer functions), used only by tests |
 | `live.py` | compiles `sel/` to `viewer/devices.sel.mjs` and `viewer/live/*.wgsl` |
 | `viewer/sparse.mjs` | sparse LU for the browser engine: one Markowitz ordering, replayed across Newton steps and frequencies |
+| `viewer/worker.mjs`, `viewer/deckedit.mjs` | runs `.optimize` off the page's thread; writes values into a netlist without touching the rest |
 | `viewer/schematic.mjs` | auto-layout monochrome IEEE SVG schematic with click-to-probe nodes |
 | `viewer/index.html` | zero-dependency monochrome SPICE workbench and WebGPU phosphor ensemble viewer |
 | `tests/ngspice_oracle.py`, `tests/fuzz_decks.py` | batch ngspice runner and the seeded 250-deck generator behind `tests/test_ngspice.py` |

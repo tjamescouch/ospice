@@ -3,6 +3,7 @@
 // compiled directly from sel/devices.sel via `sel2metal ir`.
 
 import * as SEL from './devices.sel.mjs';
+import {optimize, parseOptimize} from './optimize.mjs';
 import {Accumulator, Pattern, SparseLU} from './sparse.mjs';
 
 const BOLTZMANN_K = 1.380649e-23;
@@ -185,6 +186,7 @@ export function parseDeck(text) {
     else joined.push(line);
   }
   const params = {}, models = {}, analyses = [], ic = {}, options = {}, subckts = {}, topLines = [];
+  let optimize = null;
   let curSub = null;
   for (const line of joined) {
     if (/^\.subckt\b/i.test(line)) {
@@ -223,6 +225,9 @@ export function parseDeck(text) {
           for (const kv of m[3].matchAll(/([A-Za-z_]\w*)\s*=\s*([^\s,)]+)/g)) mp[kv[1].toLowerCase()] = parseVal(kv[2], params);
           models[m[1].toLowerCase()] = {type: m[2].toLowerCase(), params: mp};
         }
+      } else if (cmd === '.optimize' || cmd === '.optimise') {
+        const more = parseOptimize(line, tok => parseVal(tok, params), normNode);
+        optimize = {parts: [...(optimize?.parts ?? []), ...more.parts], targets: [...(optimize?.targets ?? []), ...more.targets]};
       } else if (cmd === '.op') analyses.push({kind: 'op', args: []});
       else if (cmd === '.dc' && toks.length >= 5) {
         const a1 = [toks[1].toLowerCase(), parseVal(toks[2], params), parseVal(toks[3], params), parseVal(toks[4], params)];
@@ -283,7 +288,7 @@ export function parseDeck(text) {
 
   const elements = expandSubckts(topLines, subckts).map(parseLine);
   if (!analyses.length) analyses.push({kind: 'op', args: []});
-  return {title, elements, topElements, subckts, models, analyses, params, ic, options};
+  return {title, elements, topElements, subckts, models, analyses, params, ic, options, optimize};
 }
 
 function pnjlim(vnew, vold, vt, vcrit) {
@@ -392,8 +397,18 @@ function withTerminalResistors(deck) {
   return {...deck, elements};
 }
 
-export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
-  const deck = withTerminalResistors(typeof deckOrText === 'string' ? parseDeck(deckOrText) : deckOrText);
+// Run a deck. A .optimize line sizes its parts first; {sized: true} says that has been done already.
+export function simulate(deckOrText, gmin = GMIN_DEFAULT, {sized = false} = {}) {
+  let deck = typeof deckOrText === 'string' ? parseDeck(deckOrText) : deckOrText, found = null;
+  if (deck.optimize && !sized) ({deck, result: found} = optimize(deck));
+  const results = circuit(deck, gmin).analyse();
+  if (found) results.optimize = found;
+  return results;
+}
+
+// One deck's equations. Element values may be changed between calls if reset() follows.
+export function circuit(deck, gmin = GMIN_DEFAULT) {
+  deck = withTerminalResistors(deck);
   const allNodes = [...new Set(deck.elements.flatMap(el => el.nodes))].filter(n => n !== '0');
   const nodes = allNodes.filter(n => !n.includes('#')), internal = allNodes.filter(n => n.includes('#')); // internal nodes follow the deck's own
   const nodeIdx = Object.fromEntries([...nodes, ...internal].map((n, i) => [n, i]));
@@ -406,7 +421,8 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
 
   // Every matrix here shares one sparsity pattern, so one pivot order serves every solve until a pivot gets too small.
   const pattern = new Pattern(dim), jac = new Accumulator(pattern), lu = new SparseLU(pattern);
-  const memo = fn => { const seen = new Map(); return key => { let v = seen.get(key); if (!v) seen.set(key, v = fn(key)); return v; }; };
+  const memos = [], reset = () => memos.forEach(m => m.clear());
+  const memo = fn => { const seen = new Map(); memos.push(seen); return key => { let v = seen.get(key); if (!v) seen.set(key, v = fn(key)); return v; }; };
   const vNode = (x, n) => (n === '0' ? 0 : x[nodeIdx[n]]);
   const diodeParams = memo(mname => {
     const mp = deck.models[mname]?.params || {};
@@ -1016,94 +1032,98 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
     return {kind: 'noise', outNode, freq, onoise, inoise, integratedRmsV: Math.sqrt(Math.max(0, integ))};
   }
 
-  const results = {};
-  const opBase = solveNR();
-  const JdcBase = evalFJ(opBase.x).J.values();
-  const defaultOutNode = nodes.includes('out') ? 'out' : nodes[nodes.length - 1] || '';
-  const defaultVin = branchElems[0]?.name || '';
-  results.op = {kind: 'op', values: packPoint(opBase.x), devices: inspectDevices(opBase.x), worstKcl: opBase.kclErr, iterations: opBase.it};
-  if (defaultOutNode) {
-    // Only the workbench's noise and sensitivity tab reads these, so they are worked out when it does.
-    const auto = memo(k => k === 'sens' ? computeSens(opBase.x, JdcBase, defaultOutNode) : computeNoise(opBase.x, JdcBase, defaultOutNode, defaultVin, 'dec', 20, 10, 1e6));
-    Object.defineProperties(results, {autoSens: {get: () => auto('sens')}, autoNoise: {get: () => auto('noise')}});
-  }
-
-  for (const {kind, args} of deck.analyses) {
-    if (kind === 'op') {
-      // already populated in results.op
-    } else if (kind === 'dc') {
-      const [src, start, stop, step] = args;
-      const nSteps = Math.floor(Math.abs(stop - start) / Math.abs(step) + 1e-9) + 1;
-      const sStep = stop >= start ? Math.abs(step) : -Math.abs(step);
-      const sweep = new Float64Array(nSteps);
-      for (let i = 0; i < nSteps; i++) sweep[i] = start + i * sStep;
-
-      if (args.length >= 8) {
-        const [, , , , src2, start2, stop2, step2] = args;
-        const n2 = Math.floor(Math.abs(stop2 - start2) / Math.abs(step2) + 1e-9) + 1;
-        const s2 = stop2 >= start2 ? Math.abs(step2) : -Math.abs(step2);
-        const sweep2 = new Float64Array(n2), curves = [];
-        let worst = 0;
-        for (let j = 0; j < n2; j++) {
-          const v2 = start2 + j * s2; sweep2[j] = v2;
-          const tr = {};
-          for (const n of nodes) tr[`v(${n})`] = new Float64Array(nSteps);
-          for (const el of branchElems) tr[`i(${el.name})`] = new Float64Array(nSteps);
-          let xPrev = null;
-          for (let i = 0; i < nSteps; i++) {
-            const r = solveNR(xPrev, null, {[src]: sweep[i], [src2]: v2});
-            xPrev = r.x; worst = Math.max(worst, r.kclErr);
-            for (const n of nodes) tr[`v(${n})`][i] = xPrev[nodeIdx[n]];
-            for (const el of branchElems) tr[`i(${el.name})`][i] = xPrev[branchIdx[el.name]];
-          }
-          curves.push({v2, traces: tr});
-        }
-        results.dc = {kind: 'dc2', src, src2, sweep, sweep2, curves, traces: curves[curves.length - 1].traces, worstKcl: worst, op: results.op.values};
-      } else {
-        const traces = {};
-        for (const n of nodes) traces[`v(${n})`] = new Float64Array(nSteps);
-        for (const el of branchElems) traces[`i(${el.name})`] = new Float64Array(nSteps);
-        let xPrev = null, worst = 0;
-        for (let i = 0; i < nSteps; i++) {
-          const r = solveNR(xPrev, null, {[src]: sweep[i]});
-          xPrev = r.x; worst = Math.max(worst, r.kclErr);
-          for (const n of nodes) traces[`v(${n})`][i] = xPrev[nodeIdx[n]];
-          for (const el of branchElems) traces[`i(${el.name})`][i] = xPrev[branchIdx[el.name]];
-        }
-        results.dc = {kind: 'dc', src, sweep, traces, worstKcl: worst, op: results.op.values};
-      }
-    } else if (kind === 'ac') {
-      const [sk, pts, fstart, fstop] = args;
-      const freq = freqGrid(sk, pts, fstart, fstop), nTot = freq.length;
-      const {Cac, br, bi} = buildAcReactive(opBase.x);
-      const columns = () => nodes.map(() => new Float64Array(nTot)), named = cols => Object.fromEntries(nodes.map((k, i) => [`v(${k})`, cols[i]]));
-      const re = columns(), im = columns(), magDb = columns(), phaseDeg = columns();
-      for (let k = 0; k < nTot; k++) {
-        const w = 2 * Math.PI * freq[k];
-        const [xr, xi] = lu.factor(JdcBase, Cac.map(c => w * c)).solve(br, bi);
-        for (let i = 0; i < nodes.length; i++) { re[i][k] = xr[i]; im[i][k] = xi[i]; }
-      }
-      for (let i = 0; i < nodes.length; i++) for (let k = 0; k < nTot; k++) {
-        const vr = re[i][k], vi = im[i][k];
-        magDb[i][k] = 20 * Math.log10(Math.max(1e-30, Math.sqrt(vr * vr + vi * vi)));
-        phaseDeg[i][k] = (Math.atan2(vi, vr) * 180) / Math.PI;
-      }
-      results.ac = {kind: 'ac', freq, magDb: named(magDb), phaseDeg: named(phaseDeg), re: named(re), im: named(im), op: results.op.values, worstKcl: opBase.kclErr};
-    } else if (kind === 'tran') {
-      results.tran = {...runTran(...args), op: results.op.values};
-    } else if (kind === 'noise') {
-      results.noise = {
-        ...computeNoise(opBase.x, JdcBase, ...args),
-        op: results.op.values, worstKcl: opBase.kclErr,
-      };
-    } else if (kind === 'sens') {
-      results.sens = {
-        ...computeSens(opBase.x, JdcBase, args[0]),
-        op: results.op.values, worstKcl: opBase.kclErr,
-      };
+  function analyse() {
+    const results = {};
+    const opBase = solveNR();
+    const JdcBase = evalFJ(opBase.x).J.values();
+    const defaultOutNode = nodes.includes('out') ? 'out' : nodes[nodes.length - 1] || '';
+    const defaultVin = branchElems[0]?.name || '';
+    results.op = {kind: 'op', values: packPoint(opBase.x), devices: inspectDevices(opBase.x), worstKcl: opBase.kclErr, iterations: opBase.it};
+    if (defaultOutNode) {
+      // Only the workbench's noise and sensitivity tab reads these, so they are worked out when it does.
+      const auto = memo(k => k === 'sens' ? computeSens(opBase.x, JdcBase, defaultOutNode) : computeNoise(opBase.x, JdcBase, defaultOutNode, defaultVin, 'dec', 20, 10, 1e6));
+      Object.defineProperties(results, {autoSens: {get: () => auto('sens')}, autoNoise: {get: () => auto('noise')}});
     }
+
+    for (const {kind, args} of deck.analyses) {
+      if (kind === 'op') {
+        // already populated in results.op
+      } else if (kind === 'dc') {
+        const [src, start, stop, step] = args;
+        const nSteps = Math.floor(Math.abs(stop - start) / Math.abs(step) + 1e-9) + 1;
+        const sStep = stop >= start ? Math.abs(step) : -Math.abs(step);
+        const sweep = new Float64Array(nSteps);
+        for (let i = 0; i < nSteps; i++) sweep[i] = start + i * sStep;
+
+        if (args.length >= 8) {
+          const [, , , , src2, start2, stop2, step2] = args;
+          const n2 = Math.floor(Math.abs(stop2 - start2) / Math.abs(step2) + 1e-9) + 1;
+          const s2 = stop2 >= start2 ? Math.abs(step2) : -Math.abs(step2);
+          const sweep2 = new Float64Array(n2), curves = [];
+          let worst = 0;
+          for (let j = 0; j < n2; j++) {
+            const v2 = start2 + j * s2; sweep2[j] = v2;
+            const tr = {};
+            for (const n of nodes) tr[`v(${n})`] = new Float64Array(nSteps);
+            for (const el of branchElems) tr[`i(${el.name})`] = new Float64Array(nSteps);
+            let xPrev = null;
+            for (let i = 0; i < nSteps; i++) {
+              const r = solveNR(xPrev, null, {[src]: sweep[i], [src2]: v2});
+              xPrev = r.x; worst = Math.max(worst, r.kclErr);
+              for (const n of nodes) tr[`v(${n})`][i] = xPrev[nodeIdx[n]];
+              for (const el of branchElems) tr[`i(${el.name})`][i] = xPrev[branchIdx[el.name]];
+            }
+            curves.push({v2, traces: tr});
+          }
+          results.dc = {kind: 'dc2', src, src2, sweep, sweep2, curves, traces: curves[curves.length - 1].traces, worstKcl: worst, op: results.op.values};
+        } else {
+          const traces = {};
+          for (const n of nodes) traces[`v(${n})`] = new Float64Array(nSteps);
+          for (const el of branchElems) traces[`i(${el.name})`] = new Float64Array(nSteps);
+          let xPrev = null, worst = 0;
+          for (let i = 0; i < nSteps; i++) {
+            const r = solveNR(xPrev, null, {[src]: sweep[i]});
+            xPrev = r.x; worst = Math.max(worst, r.kclErr);
+            for (const n of nodes) traces[`v(${n})`][i] = xPrev[nodeIdx[n]];
+            for (const el of branchElems) traces[`i(${el.name})`][i] = xPrev[branchIdx[el.name]];
+          }
+          results.dc = {kind: 'dc', src, sweep, traces, worstKcl: worst, op: results.op.values};
+        }
+      } else if (kind === 'ac') {
+        const [sk, pts, fstart, fstop] = args;
+        const freq = freqGrid(sk, pts, fstart, fstop), nTot = freq.length;
+        const {Cac, br, bi} = buildAcReactive(opBase.x);
+        const columns = () => nodes.map(() => new Float64Array(nTot)), named = cols => Object.fromEntries(nodes.map((k, i) => [`v(${k})`, cols[i]]));
+        const re = columns(), im = columns(), magDb = columns(), phaseDeg = columns();
+        for (let k = 0; k < nTot; k++) {
+          const w = 2 * Math.PI * freq[k];
+          const [xr, xi] = lu.factor(JdcBase, Cac.map(c => w * c)).solve(br, bi);
+          for (let i = 0; i < nodes.length; i++) { re[i][k] = xr[i]; im[i][k] = xi[i]; }
+        }
+        for (let i = 0; i < nodes.length; i++) for (let k = 0; k < nTot; k++) {
+          const vr = re[i][k], vi = im[i][k];
+          magDb[i][k] = 20 * Math.log10(Math.max(1e-30, Math.sqrt(vr * vr + vi * vi)));
+          phaseDeg[i][k] = (Math.atan2(vi, vr) * 180) / Math.PI;
+        }
+        results.ac = {kind: 'ac', freq, magDb: named(magDb), phaseDeg: named(phaseDeg), re: named(re), im: named(im), op: results.op.values, worstKcl: opBase.kclErr};
+      } else if (kind === 'tran') {
+        results.tran = {...runTran(...args), op: results.op.values};
+      } else if (kind === 'noise') {
+        results.noise = {
+          ...computeNoise(opBase.x, JdcBase, ...args),
+          op: results.op.values, worstKcl: opBase.kclErr,
+        };
+      } else if (kind === 'sens') {
+        results.sens = {
+          ...computeSens(opBase.x, JdcBase, args[0]),
+          op: results.op.values, worstKcl: opBase.kclErr,
+        };
+      }
+    }
+    results.deck = deck;
+    results.primary = results[deck.analyses[deck.analyses.length - 1].kind];
+    return results;
   }
-  results.deck = deck;
-  results.primary = results[deck.analyses[deck.analyses.length - 1].kind];
-  return results;
+
+  return {nodeIdx, dim, lu, reset, solveNR, evalFJ, buildAcReactive, mosSize, runTran, analyse};
 }
