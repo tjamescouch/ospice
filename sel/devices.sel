@@ -3,9 +3,9 @@
 -- Nodal Analysis is differentiated symbolically here ('[...]); no partial derivative
 -- is written by hand.
 
--- C^1 exponential with tangent linearisation above u = 35 (exact e^u and derivative e^u
--- for all u < 35; finite positive slope above 35 during Newton-Raphson trial steps).
-lim_exp(u) = exp(min(u, 35.0)) * (1.0 + max(0.0, u - 35.0))
+-- C^1 exponential that continues along its tangent above u = 80, so a wild Newton trial step stays
+-- finite. No junction gets there: u = 80 is 2 V at room temperature, or 1e19 A for Is = 1e-15.
+lim_exp(u) = exp(min(u, 80.0)) * (1.0 + max(0.0, u - 80.0))
 
 -- 1. Shockley + Zener Breakdown PN Diode:
 --    Forward Shockley Is*(exp(v/nVt) - 1), smooth reverse Zener avalanche -Ibv*exp(-(v + Bv)/nVt)
@@ -17,8 +17,10 @@ diode_i_z(v, Is, nVt, bv, ibv, hasBv, gmin) =
 
 diode_g_z(v, Is, nVt, bv, ibv, hasBv, gmin) = '[v] diode_i_z(v, Is, nVt, bv, ibv, hasBv, gmin)
 
--- Backwards-compatible 4-arg Shockley wrappers used by ensemble.sel
-diode_i(v, Is, nVt, gmin) = diode_i_z(v, Is, nVt, 100.0, 0.0, 0.0, gmin)
+-- The plain diode of ensemble.sel, which runs in single precision on WebGPU and takes its tangent
+-- earlier, at u = 35.
+diode_i(v, Is, nVt, gmin) = Is * (exp(min(u, 35.0)) * (1.0 + max(0.0, u - 35.0)) - 1.0) + gmin * v
+  where u = v / nVt
 diode_g(v, Is, nVt, gmin) = '[v] diode_i(v, Is, nVt, gmin)
 
 -- Depletion charge of a junction with grading coefficient mj, plus transit-time diffusion charge.
@@ -75,31 +77,38 @@ jfet_ids(vgs, vds, vto, beta, lam, gmin) =
 jfet_gm(vgs, vds, vto, beta, lam, gmin)  = '[vgs] jfet_ids(vgs, vds, vto, beta, lam, gmin)
 jfet_gds(vgs, vds, vto, beta, lam, gmin) = '[vds] jfet_ids(vgs, vds, vto, beta, lam, gmin)
 
--- 4. Ebers-Moll BJT (transport form) with the Gummel-Poon forward Early effect: the base charge
---    qb = 1 / (1 - v_bc / VAF) divides the transport current and the forward diffusion charge.
+-- 4. Gummel-Poon BJT. The normalized base charge qb divides the transport current and the forward
+--    diffusion charge; it holds the Early effect (iva = 1/VAF, ivb = 1/VAR) and high-level injection
+--    (ikf = 1/IKF, ikr = 1/IKR). With all four zero this is Ebers-Moll.
+--      vf, vr, ve, vc   kT/q times NF, NR, NE, NC
+--      ise, isc         base-emitter and base-collector leakage, which bypass the transistor action
 --    gmin sits across each junction.
-bjt_if(vbe, Is, Vt) = Is * (lim_exp(vbe / Vt) - 1.0)
-bjt_ir(vbc, Is, Vt) = Is * (lim_exp(vbc / Vt) - 1.0)
+bjt_if(vbe, Is, vf) = Is * (lim_exp(vbe / vf) - 1.0)
+bjt_ir(vbc, Is, vr) = Is * (lim_exp(vbc / vr) - 1.0)
 
-bjt_inv_qb(vbc, invVa) = max(0.2, 1.0 - vbc * invVa)
+-- 1 / qb = (1 / q1) * 2 / (1 + sqrt(1 + 4 q2)), q1 from the Early voltages, q2 = i_f / IKF + i_r / IKR.
+bjt_inv_qb(vbe, vbc, Is, vf, vr, iva, ivb, ikf, ikr) =
+  2.0 * inv_q1 / (1.0 + sqrt(max(1e-6, 1.0 + 4.0 * (ikf * bjt_if(vbe, Is, vf) + ikr * bjt_ir(vbc, Is, vr)))))
+  where inv_q1 = max(0.2, 1.0 - vbc * iva - vbe * ivb)
 
-bjt_ic(vbe, vbc, Is, bf, br, Vt, invVa, gmin) =
-  (bjt_if(vbe, Is, Vt) - bjt_ir(vbc, Is, Vt)) * bjt_inv_qb(vbc, invVa) -
-  bjt_ir(vbc, Is, Vt) / br - gmin * vbc
+bjt_ic(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin) =
+  (bjt_if(vbe, Is, vf) - bjt_ir(vbc, Is, vr)) * bjt_inv_qb(vbe, vbc, Is, vf, vr, iva, ivb, ikf, ikr) -
+  bjt_ir(vbc, Is, vr) / br - bjt_ir(vbc, isc, vc) - gmin * vbc
 
-bjt_ib(vbe, vbc, Is, bf, br, Vt, invVa, gmin) =
-  bjt_if(vbe, Is, Vt) / bf + bjt_ir(vbc, Is, Vt) / br + gmin * (vbe + vbc)
+bjt_ib(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin) =
+  bjt_if(vbe, Is, vf) / bf + bjt_if(vbe, ise, ve) +
+  bjt_ir(vbc, Is, vr) / br + bjt_ir(vbc, isc, vc) + gmin * (vbe + vbc)
 
-bjt_ic_be(vbe, vbc, Is, bf, br, Vt, invVa, gmin) = '[vbe] bjt_ic(vbe, vbc, Is, bf, br, Vt, invVa, gmin)
-bjt_ic_bc(vbe, vbc, Is, bf, br, Vt, invVa, gmin) = '[vbc] bjt_ic(vbe, vbc, Is, bf, br, Vt, invVa, gmin)
-bjt_ib_be(vbe, vbc, Is, bf, br, Vt, invVa, gmin) = '[vbe] bjt_ib(vbe, vbc, Is, bf, br, Vt, invVa, gmin)
-bjt_ib_bc(vbe, vbc, Is, bf, br, Vt, invVa, gmin) = '[vbc] bjt_ib(vbe, vbc, Is, bf, br, Vt, invVa, gmin)
+bjt_ic_be(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin) = '[vbe] bjt_ic(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin)
+bjt_ic_bc(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin) = '[vbc] bjt_ic(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin)
+bjt_ib_be(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin) = '[vbe] bjt_ib(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin)
+bjt_ib_bc(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin) = '[vbc] bjt_ib(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin)
 
 -- Base-emitter charge. Through qb it depends on v_bc as well, so it has two capacitances.
-bjt_qbe(vbe, vbc, Is, Vt, tf, cje, vje, mje, invVa) =
-  tf * bjt_if(vbe, Is, Vt) * bjt_inv_qb(vbc, invVa) + diode_q_dep(vbe, cje, vje, mje)
-bjt_cbe_be(vbe, vbc, Is, Vt, tf, cje, vje, mje, invVa) = '[vbe] bjt_qbe(vbe, vbc, Is, Vt, tf, cje, vje, mje, invVa)
-bjt_cbe_bc(vbe, vbc, Is, Vt, tf, cje, vje, mje, invVa) = '[vbc] bjt_qbe(vbe, vbc, Is, Vt, tf, cje, vje, mje, invVa)
+bjt_qbe(vbe, vbc, Is, vf, vr, iva, ivb, ikf, ikr, tf, cje, vje, mje) =
+  tf * bjt_if(vbe, Is, vf) * bjt_inv_qb(vbe, vbc, Is, vf, vr, iva, ivb, ikf, ikr) + diode_q_dep(vbe, cje, vje, mje)
+bjt_cbe_be(vbe, vbc, Is, vf, vr, iva, ivb, ikf, ikr, tf, cje, vje, mje) = '[vbe] bjt_qbe(vbe, vbc, Is, vf, vr, iva, ivb, ikf, ikr, tf, cje, vje, mje)
+bjt_cbe_bc(vbe, vbc, Is, vf, vr, iva, ivb, ikf, ikr, tf, cje, vje, mje) = '[vbc] bjt_qbe(vbe, vbc, Is, vf, vr, iva, ivb, ikf, ikr, tf, cje, vje, mje)
 
 -- 5. EKV-style all-region MOSFET (LEVEL=44). Terminal voltages are already multiplied by pol;
 --    everything depends on differences to the bulk, and source and drain are interchangeable.

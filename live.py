@@ -26,8 +26,6 @@ import ospice
 
 TERMINALS = ["vg", "vd", "vs", "vb"]
 DEVICE_SPECS: list[tuple[str, list[str]]] = [
-    ("diode_i", ["v", "Is", "nVt", "gmin"]),
-    ("diode_g", ["v", "Is", "nVt", "gmin"]),
     ("diode_i_z", ["v", "Is", "nVt", "bv", "ibv", "hasBv", "gmin"]),
     ("diode_g_z", ["v", "Is", "nVt", "bv", "ibv", "hasBv", "gmin"]),
     ("diode_q", ["v", "Is", "nVt", "tt", "cj0", "phi0", "mj"]),
@@ -38,15 +36,8 @@ DEVICE_SPECS: list[tuple[str, list[str]]] = [
     ("jfet_ids", ["vgs", "vds", "vto", "beta", "lam", "gmin"]),
     ("jfet_gm", ["vgs", "vds", "vto", "beta", "lam", "gmin"]),
     ("jfet_gds", ["vgs", "vds", "vto", "beta", "lam", "gmin"]),
-    ("bjt_ic", ["vbe", "vbc", "Is", "bf", "br", "Vt", "invVa", "gmin"]),
-    ("bjt_ib", ["vbe", "vbc", "Is", "bf", "br", "Vt", "invVa", "gmin"]),
-    ("bjt_ic_be", ["vbe", "vbc", "Is", "bf", "br", "Vt", "invVa", "gmin"]),
-    ("bjt_ic_bc", ["vbe", "vbc", "Is", "bf", "br", "Vt", "invVa", "gmin"]),
-    ("bjt_ib_be", ["vbe", "vbc", "Is", "bf", "br", "Vt", "invVa", "gmin"]),
-    ("bjt_ib_bc", ["vbe", "vbc", "Is", "bf", "br", "Vt", "invVa", "gmin"]),
-    ("bjt_qbe", ["vbe", "vbc", "Is", "Vt", "tf", "cje", "vje", "mje", "invVa"]),
-    ("bjt_cbe_be", ["vbe", "vbc", "Is", "Vt", "tf", "cje", "vje", "mje", "invVa"]),
-    ("bjt_cbe_bc", ["vbe", "vbc", "Is", "Vt", "tf", "cje", "vje", "mje", "invVa"]),
+    ("bjt_currents", ["vbe", "vbc", "Is", "vf", "vr", "bf", "br", "iva", "ivb", "ikf", "ikr", "ise", "ve", "isc", "vc", "gmin"]),
+    ("bjt_base_charge", ["vbe", "vbc", "Is", "vf", "vr", "iva", "ivb", "ikf", "ikr", "tf", "cje", "vje", "mje"]),
     ("ekv_channel", [*TERMINALS, "vto", "phi", "gam", "beta", "lam", "eta", "ivc", "ut"]),
     ("ekv_charge", [*TERMINALS, "vto", "phi", "gam", "eta", "cox", "ut"]),
     ("ekv_gn", [*TERMINALS, "vto", "phi", "gam", "beta", "eta", "ut"]),

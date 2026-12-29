@@ -12,6 +12,7 @@ const TEMP_K = 300.15; // SPICE's default 27 C, for junctions and noise alike
 // output, both relative to the largest value that quantity has reached.
 const TRAN_RELTOL = 2e-5, INTERP_RELTOL = 1e-3, Q_FLOOR = 1e-18;
 const VT_NOM = (BOLTZMANN_K * TEMP_K) / Q_ELEM;
+const NO_BREAKDOWN = [100, 0, 0]; // bv, ibv, hasBv for diode_i_z
 const EKV_LEVEL = 44; // .model LEVEL that selects the EKV-style MOSFET; anything else is Level 1
 const EPS_OX = 3.9 * 8.8541878128e-12;
 const GMIN_DEFAULT = 1e-12;
@@ -377,11 +378,26 @@ function freqGrid(kind, pts, fstart, fstop) {
   return Float64Array.from({length: n}, (_, i) => fstart + (i / (n - 1)) * (fstop - fstart));
 }
 
+// RC, RB and RE of each BJT as resistors to internal nodes, which are named name#terminal.
+function withTerminalResistors(deck) {
+  const elements = deck.elements.flatMap(el => {
+    const mp = (el.kind === 'Q' && deck.models[el.model]?.params) || {}, nodes = [...el.nodes], added = [];
+    [['rc', 'collector'], ['rb', 'base'], ['re', 'emitter']].forEach(([param, terminal], i) => {
+      if (!(mp[param] > 0)) return;
+      nodes[i] = `${el.name}#${terminal}`;
+      added.push({kind: 'R', name: `${el.name}#${param}`, nodes: [el.nodes[i], nodes[i]], val: mp[param]});
+    });
+    return added.length ? [...added, {...el, nodes}] : [el];
+  });
+  return {...deck, elements};
+}
+
 export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
-  const deck = typeof deckOrText === 'string' ? parseDeck(deckOrText) : deckOrText;
-  const nodes = [...new Set(deck.elements.flatMap(el => el.nodes))].filter(n => n !== '0');
-  const nodeIdx = Object.fromEntries(nodes.map((n, i) => [n, i]));
-  const nNodes = nodes.length;
+  const deck = withTerminalResistors(typeof deckOrText === 'string' ? parseDeck(deckOrText) : deckOrText);
+  const allNodes = [...new Set(deck.elements.flatMap(el => el.nodes))].filter(n => n !== '0');
+  const nodes = allNodes.filter(n => !n.includes('#')), internal = allNodes.filter(n => n.includes('#')); // internal nodes follow the deck's own
+  const nodeIdx = Object.fromEntries([...nodes, ...internal].map((n, i) => [n, i]));
+  const nNodes = allNodes.length;
   const branchElems = deck.elements.filter(e => 'VLEH'.includes(e.kind));
   const branchIdx = Object.fromEntries(branchElems.map((e, k) => [e.name, nNodes + k]));
   const elemByName = Object.fromEntries(deck.elements.map(e => [e.name, e]));
@@ -445,11 +461,22 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
   const bjtParams = memo(mname => {
     const m = deck.models[mname] || {type: 'npn', params: {}};
     const pol = m.type === 'pnp' ? -1 : 1, mp = m.params;
-    const va = mp.vaf ?? mp.va ?? 0;
-    const invVa = va > 0 ? 1 / va : 0;
-    const be = [mp.tf ?? 0, mp.cje ?? 0, mp.vje ?? 0.75, mp.mje ?? 0.33, invVa], bc = [mp.tr ?? 0, mp.cjc ?? 0, mp.vjc ?? 0.75, mp.mjc ?? 0.33];
-    return [pol, mp.is ?? 1e-15, mp.bf ?? 100, mp.br ?? 1, invVa, be, bc];
+    const inverse = (...names) => { for (const n of names) if (mp[n] > 0) return 1 / mp[n]; return 0; };
+    const Is = mp.is ?? 1e-15, nf = (mp.nf ?? 1) * VT_NOM, nr = (mp.nr ?? 1) * VT_NOM;
+    const iva = inverse('vaf', 'va'), ivb = inverse('var', 'vb'), ikf = inverse('ikf', 'ik'), ikr = inverse('ikr');
+    const {tf = 0, cje = 0, tr = 0, cjc = 0} = mp;
+    return {
+      pol, Is, nf, nr,
+      currents: [Is, nf, nr, mp.bf ?? 100, mp.br ?? 1, iva, ivb, ikf, ikr, mp.ise ?? 0, (mp.ne ?? 1.5) * VT_NOM, mp.isc ?? 0, (mp.nc ?? 2) * VT_NOM],
+      be: tf > 0 || cje > 0 ? [Is, nf, nr, iva, ivb, ikf, ikr, tf, cje, mp.vje ?? 0.75, mp.mje ?? 0.33] : null, // for bjt_base_charge
+      bc: tr > 0 || cjc > 0 ? [Is, nr, tr, cjc, mp.vjc ?? 0.75, mp.mjc ?? 0.33] : null, // for diode_q
+    };
   });
+  // pol * [Vbe, Vbc]
+  const bjtBias = (el, x, pol) => {
+    const [vc, vb, ve] = el.nodes.map(n => vNode(x, n));
+    return [pol * (vb - ve), pol * (vb - vc)];
+  };
 
   // Current g * (v(c1) - v(c2)) flowing from n1 to n2.
   const stampGm = (J, n1, n2, c1, c2, g) => {
@@ -600,35 +627,20 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
         if (isi >= 0) { J.add(isi, isi, gm + gds); if (idi >= 0) J.add(isi, idi, -gds); if (igi >= 0) J.add(isi, igi, -gm); }
         jfetGate(el).forEach(([n1, n2, Is, cj0, pb], g) => {
           const vj = pol * (vNode(x, n1) - vNode(x, n2));
-          addI(n1, n2, pol * SEL.diode_i(vj, Is, VT_NOM, gmin)); stampG(n1, n2, SEL.diode_g(vj, Is, VT_NOM, gmin));
+          addI(n1, n2, pol * SEL.diode_i_z(vj, Is, VT_NOM, ...NO_BREAKDOWN, gmin)); stampG(n1, n2, SEL.diode_g_z(vj, Is, VT_NOM, ...NO_BREAKDOWN, gmin));
           if (cj0 > 0) stampCharge(`${el.name}:${g ? 'gd' : 'gs'}`, n1, n2, pol * SEL.diode_q(vj, Is, VT_NOM, 0, cj0, pb, 0.5), [[n1, n2, SEL.diode_c(vj, Is, VT_NOM, 0, cj0, pb, 0.5)]]);
         });
       } else if (k === 'Q') {
-        const [nc, nb, ne] = el.nodes, [pol, Is, bf, br, invVa, be, bc] = bjtParams(el.model);
-        const vbe = pol * (vNode(x, nb) - vNode(x, ne)), vbc = pol * (vNode(x, nb) - vNode(x, nc));
-        const ic = pol * SEL.bjt_ic(vbe, vbc, Is, bf, br, VT_NOM, invVa, gmin);
-        const ib = pol * SEL.bjt_ib(vbe, vbc, Is, bf, br, VT_NOM, invVa, gmin);
-        const icBe = SEL.bjt_ic_be(vbe, vbc, Is, bf, br, VT_NOM, invVa, gmin);
-        const icBc = SEL.bjt_ic_bc(vbe, vbc, Is, bf, br, VT_NOM, invVa, gmin);
-        const ibBe = SEL.bjt_ib_be(vbe, vbc, Is, bf, br, VT_NOM, invVa, gmin);
-        const ibBc = SEL.bjt_ib_bc(vbe, vbc, Is, bf, br, VT_NOM, invVa, gmin);
-        const ici = nodeIdx[nc] ?? -1, ibi = nodeIdx[nb] ?? -1, iei = nodeIdx[ne] ?? -1;
-        if (ici >= 0) f[ici] += ic;
-        if (ibi >= 0) f[ibi] += ib;
-        if (iei >= 0) f[iei] -= ic + ib;
-        const dic = [-icBc, icBe + icBc, -icBe], dib = [-ibBc, ibBe + ibBc, -ibBe];
-        const die = [-(dic[0] + dib[0]), -(dic[1] + dib[1]), -(dic[2] + dib[2])];
-        const cols = [ici, ibi, iei];
-        for (const [ri, row] of [[ici, dic], [ibi, dib], [iei, die]]) {
-          if (ri >= 0) for (let c = 0; c < 3; c++) if (cols[c] >= 0) J.add(ri, cols[c], row[c]);
+        const [nc, nb, ne] = el.nodes, {pol, currents, be, bc} = bjtParams(el.model), v = bjtBias(el, x, pol);
+        const [ic, ib, icBe, icBc, ibBe, ibBc] = SEL.bjt_currents(...v, ...currents, gmin);
+        for (const [n, cur, gBe, gBc] of [[nc, ic, icBe, icBc], [nb, ib, ibBe, ibBc]]) {
+          addI(n, ne, pol * cur); stampGm(J, n, ne, nb, ne, gBe); stampGm(J, n, ne, nb, nc, gBc);
         }
-        if (be[0] > 0 || be[1] > 0) {
-          stampCharge(`${el.name}:be`, nb, ne, pol * SEL.bjt_qbe(vbe, vbc, Is, VT_NOM, ...be),
-            [[nb, ne, SEL.bjt_cbe_be(vbe, vbc, Is, VT_NOM, ...be)], [nb, nc, SEL.bjt_cbe_bc(vbe, vbc, Is, VT_NOM, ...be)]]);
+        if (be) {
+          const [q, cBe, cBc] = SEL.bjt_base_charge(...v, ...be);
+          stampCharge(`${el.name}:be`, nb, ne, pol * q, [[nb, ne, cBe], [nb, nc, cBc]]);
         }
-        if (bc[0] > 0 || bc[1] > 0) {
-          stampCharge(`${el.name}:bc`, nb, nc, pol * SEL.diode_q(vbc, Is, VT_NOM, ...bc), [[nb, nc, SEL.diode_c(vbc, Is, VT_NOM, ...bc)]]);
-        }
+        if (bc) stampCharge(`${el.name}:bc`, nb, nc, pol * SEL.diode_q(v[1], ...bc), [[nb, nc, SEL.diode_c(v[1], ...bc)]]);
       }
     }
     if (tranCtx) {
@@ -661,17 +673,18 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
         if (Math.abs(vnew - vold) > 1e-12) scale = Math.min(scale, Math.abs(vlim - vold) / Math.abs(vnew - vold));
       } else if (el.kind === 'Q' || el.kind === 'J') {
         // JFET drain, gate, source: the junctions sit in the same places as collector, base, emitter
-        const [nc, nb, ne] = el.nodes, [pol, Is] = el.kind === 'Q' ? bjtParams(el.model) : [jfetParams(el.model)[0], jfetGate(el)[0][2]];
-        const vcrit = VT_NOM * Math.log(VT_NOM / (Math.SQRT2 * Math.max(1e-30, Is)));
-        for (const [na, ncat] of [[nb, ne], [nb, nc]]) {
+        const [nc, nb, ne] = el.nodes;
+        const {pol, Is, nf, nr} = el.kind === 'Q' ? bjtParams(el.model) : {pol: jfetParams(el.model)[0], Is: jfetGate(el)[0][2], nf: VT_NOM, nr: VT_NOM};
+        for (const [na, ncat, nvt] of [[nb, ne, nf], [nb, nc, nr]]) {
+          const vcrit = nvt * Math.log(nvt / (Math.SQRT2 * Math.max(1e-30, Is)));
           const vold = pol * (vNode(xOld, na) - vNode(xOld, ncat));
           const vnew = pol * (vNode(xTry, na) - vNode(xTry, ncat));
-          const vlim = pnjlim(vnew, vold, VT_NOM, vcrit);
+          const vlim = pnjlim(vnew, vold, nvt, vcrit);
           if (Math.abs(vnew - vold) > 1e-12) scale = Math.min(scale, Math.abs(vlim - vold) / Math.abs(vnew - vold));
         }
       }
     }
-    const s = Math.max(0.02, scale), out = new Float64Array(dim);
+    const s = Math.max(1e-4, scale), out = new Float64Array(dim);
     for (let i = 0; i < dim; i++) out[i] = xOld[i] + s * dx[i];
     return out;
   }
@@ -716,7 +729,7 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
   function runTran(tstep, tstop) {
     const n = Math.max(1, Math.ceil(tstop / tstep - 1e-9)), dt = tstop / n, tiny = 1e-9 * dt, hMin = 1e-6 * dt;
     const fixed = deck.options.step === 'fixed', gear = deck.options.method === 'gear', hMax = fixed ? dt : Math.max(dt, tstop / 50);
-    const labels = [...nodes.map(k => `v(${k})`), ...branchElems.map(e => `i(${e.name})`)];
+    const labels = [...[...nodes, ...internal].map(k => `v(${k})`), ...branchElems.map(e => `i(${e.name})`)];
     const time = Float64Array.from({length: n + 1}, (_, k) => k * dt), out = labels.map(() => new Float64Array(n + 1));
     let {x, state, kclErr: worst} = solveNR(null, 0, null, null, !!deck.ic && Object.keys(deck.ic).length > 0);
     x.forEach((v, i) => { out[i][0] = v; });
@@ -802,7 +815,7 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
         else h = Math.min(hMax, Math.max(hMin, hNow * Math.max(0.5, grow)));
       }
     }
-    return {kind: 'tran', time, traces: Object.fromEntries(labels.map((k, i) => [k, out[i]])), worstKcl: worst, steps, rejected};
+    return {kind: 'tran', time, traces: Object.fromEntries(labels.map((k, i) => [k, out[i]]).filter(([k]) => !k.includes('#'))), worstKcl: worst, steps, rejected};
   }
 
   const packPoint = x => {
@@ -834,11 +847,8 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
         const gm = SEL.jfet_gm(vgs, vds, vto, beta, lam, 0);
         devInfo[el.name] = {kind: 'J', vgs: pol * vgs, vds: pol * vds, i: id, gm, p: (vNode(x, nd) - vNode(x, ns)) * id};
       } else if (el.kind === 'Q') {
-        const [nc, nb, ne] = el.nodes, [pol, Is, bf, br, invVa] = bjtParams(el.model);
-        const vbe = pol * (vNode(x, nb) - vNode(x, ne)), vbc = pol * (vNode(x, nb) - vNode(x, nc));
-        const ic = pol * SEL.bjt_ic(vbe, vbc, Is, bf, br, VT_NOM, invVa, gmin);
-        const ib = pol * SEL.bjt_ib(vbe, vbc, Is, bf, br, VT_NOM, invVa, gmin);
-        const gm = SEL.bjt_ic_be(vbe, vbc, Is, bf, br, VT_NOM, invVa, gmin);
+        const [nc, nb, ne] = el.nodes, {pol, currents} = bjtParams(el.model), [vbe, vbc] = bjtBias(el, x, pol);
+        const [icn, ibn, gm] = SEL.bjt_currents(vbe, vbc, ...currents, gmin), ic = pol * icn, ib = pol * ibn;
         devInfo[el.name] = {kind: 'Q', vbe: pol * vbe, vce: vNode(x, nc) - vNode(x, ne), i: ic, ib, gm, p: (vNode(x, nc) - vNode(x, ne)) * ic + (vNode(x, nb) - vNode(x, ne)) * ib};
       } else if ('VLEH'.includes(el.kind)) {
         const dv = vNode(x, el.nodes[0]) - vNode(x, el.nodes[1]), cur = x[branchIdx[el.name]];
@@ -875,13 +885,12 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
         const [pol] = jfetParams(el.model);
         for (const [n1, n2, Is, cj0, pb] of jfetGate(el)) if (cj0 > 0) stampC(n1, n2, SEL.diode_c(pol * (vNode(xOp, n1) - vNode(xOp, n2)), Is, VT_NOM, 0, cj0, pb, 0.5));
       } else if (el.kind === 'Q') {
-        const [nc, nb, ne] = el.nodes, [pol, Is, , , , be, bc] = bjtParams(el.model);
-        const vbe = pol * (vNode(xOp, nb) - vNode(xOp, ne)), vbc = pol * (vNode(xOp, nb) - vNode(xOp, nc));
-        if (be[0] > 0 || be[1] > 0) {
-          stampGm(Cac, nb, ne, nb, ne, SEL.bjt_cbe_be(vbe, vbc, Is, VT_NOM, ...be));
-          stampGm(Cac, nb, ne, nb, nc, SEL.bjt_cbe_bc(vbe, vbc, Is, VT_NOM, ...be));
+        const [nc, nb, ne] = el.nodes, {pol, be, bc} = bjtParams(el.model), v = bjtBias(el, xOp, pol);
+        if (be) {
+          const [, cBe, cBc] = SEL.bjt_base_charge(...v, ...be);
+          stampGm(Cac, nb, ne, nb, ne, cBe); stampGm(Cac, nb, ne, nb, nc, cBc);
         }
-        if (bc[0] > 0 || bc[1] > 0) stampC(nb, nc, SEL.diode_c(vbc, Is, VT_NOM, ...bc));
+        if (bc) stampC(nb, nc, SEL.diode_c(v[1], ...bc));
       } else if (el.kind === 'V' && el.acMag) {
         const idx = branchIdx[el.name], ph = (el.acPhase * Math.PI) / 180;
         br[idx] += el.acMag * Math.cos(ph); bi[idx] += el.acMag * Math.sin(ph);
@@ -922,12 +931,12 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
       } else if (el.kind === 'D') {
         const [Is, nVt, , , , , bv, ibv, hasBv] = diodeParams(el.model);
         const vd = vNode(xOp, el.nodes[0]) - vNode(xOp, el.nodes[1]);
-        const dfDis = SEL.diode_i(vd, Is, nVt, 0) / Math.max(1e-30, Is);
+        const dfDis = SEL.diode_i_z(vd, Is, nVt, ...NO_BREAKDOWN, 0) / Math.max(1e-30, Is);
         const a1 = el.nodes[0] !== '0' ? adj[nodeIdx[el.nodes[0]]] : 0, a2 = el.nodes[1] !== '0' ? adj[nodeIdx[el.nodes[1]]] : 0;
         const dvDis = -((a1 - a2) * dfDis);
         items.push({element: el.name, param: 'IS', value: Is, dvDp: dvDis, norm: dvDis * Is});
         if (hasBv > 0.5) {
-          const uz = -(vd + bv) / nVt, dfDbv = (ibv / nVt) * Math.exp(Math.min(uz, 35));
+          const uz = -(vd + bv) / nVt, dfDbv = (ibv / nVt) * Math.exp(Math.min(uz, 80));
           const dvDbv = -((a1 - a2) * dfDbv);
           items.push({element: el.name, param: 'BV', value: bv, dvDp: dvDbv, norm: dvDbv * bv});
         }
@@ -957,9 +966,8 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
         const gm = SEL.jfet_gm(pol * (vNode(xOp, ng) - vNode(xOp, ns)), pol * (vNode(xOp, nd) - vNode(xOp, ns)), vto, beta, lam, 0);
         sources.push([nodeIdx[nd] ?? -1, nodeIdx[ns] ?? -1, (8 / 3) * BOLTZMANN_K * TEMP_K * Math.abs(gm)]);
       } else if (el.kind === 'Q') {
-        const [nc, nb, ne] = el.nodes, [pol, Is, bf, br, invVa] = bjtParams(el.model);
-        const vbe = pol * (vNode(xOp, nb) - vNode(xOp, ne)), vbc = pol * (vNode(xOp, nb) - vNode(xOp, nc));
-        const ic = Math.abs(SEL.bjt_ic(vbe, vbc, Is, bf, br, VT_NOM, invVa, 0)), ib = Math.abs(SEL.bjt_ib(vbe, vbc, Is, bf, br, VT_NOM, invVa, 0));
+        const [nc, nb, ne] = el.nodes, {pol, currents} = bjtParams(el.model);
+        const [ic, ib] = SEL.bjt_currents(...bjtBias(el, xOp, pol), ...currents, 0).map(Math.abs);
         sources.push([nodeIdx[nc] ?? -1, nodeIdx[ne] ?? -1, 2 * Q_ELEM * ic]);
         sources.push([nodeIdx[nb] ?? -1, nodeIdx[ne] ?? -1, 2 * Q_ELEM * ib]);
       }
@@ -1053,9 +1061,9 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
       for (let k = 0; k < nTot; k++) {
         const w = 2 * Math.PI * freq[k];
         const [xr, xi] = lu.factor(JdcBase, Cac.map(c => w * c)).solve(br, bi);
-        for (let i = 0; i < nNodes; i++) { re[i][k] = xr[i]; im[i][k] = xi[i]; }
+        for (let i = 0; i < nodes.length; i++) { re[i][k] = xr[i]; im[i][k] = xi[i]; }
       }
-      for (let i = 0; i < nNodes; i++) for (let k = 0; k < nTot; k++) {
+      for (let i = 0; i < nodes.length; i++) for (let k = 0; k < nTot; k++) {
         const vr = re[i][k], vi = im[i][k];
         magDb[i][k] = 20 * Math.log10(Math.max(1e-30, Math.sqrt(vr * vr + vi * vi)));
         phaseDeg[i][k] = (Math.atan2(vi, vr) * 180) / Math.PI;
