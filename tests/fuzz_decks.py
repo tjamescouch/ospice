@@ -176,7 +176,7 @@ def _mos_stage(g: Gen) -> str:
     src_node = "s" if g.r.random() < 0.5 else "0"
     if src_node == "s":
         g.res("s", "0", 0.1, 0.5); g.cap("s", "0")
-    # Bulk is tied to the source: ospice has no body effect until the EKV model.
+    # Bulk is tied to the source; tests/test_mosfet.py covers the body effect.
     g.add("M", "out", "g", src_node, src_node, m, f"W=20u L={g.log(1.0, 4.0):.4g}u")
     g.cap("out", "0")
     return g.finish("common-source MOS stage", src, "out", (0.0, s * 3.0))

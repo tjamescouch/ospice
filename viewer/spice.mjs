@@ -12,6 +12,8 @@ const TEMP_K = 300.15; // SPICE's default 27 C, for junctions and noise alike
 // output, both relative to the largest value that quantity has reached.
 const TRAN_RELTOL = 2e-5, INTERP_RELTOL = 1e-3, Q_FLOOR = 1e-18;
 const VT_NOM = (BOLTZMANN_K * TEMP_K) / Q_ELEM;
+const EKV_LEVEL = 44; // .model LEVEL that selects the EKV-style MOSFET; anything else is Level 1
+const EPS_OX = 3.9 * 8.8541878128e-12;
 const GMIN_DEFAULT = 1e-12;
 const SUFFIX = {
   meg: 1e6, mil: 25.4e-6, t: 1e12, g: 1e9, x: 1e6, k: 1e3,
@@ -400,10 +402,35 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
     const pol = m.type === 'pmos' ? -1 : 1, mp = m.params;
     const vtRaw = mp.vto ?? mp.vt0 ?? 0.7 * pol;
     const vt = pol < 0 && vtRaw < 0 ? Math.abs(vtRaw) : pol * vtRaw;
-    const w = el.extra?.w ?? mp.w ?? 10e-6, l = el.extra?.l ?? mp.l ?? 1e-6;
-    const cgs = (mp.cgs ?? 0) + (mp.cgso ?? 0) * w, cgd = (mp.cgd ?? 0) + (mp.cgdo ?? 0) * w, cbd = [mp.cbd ?? 0, mp.pb ?? 0.8, mp.mj ?? 0.5];
-    return [pol, vt, (mp.kp ?? 1.2e-4) * (w / Math.max(1e-12, l)), mp.lambda ?? 0, cgs, cgd, cbd];
+    const w = el.extra?.w ?? mp.w ?? 10e-6, l = Math.max(1e-12, el.extra?.l ?? mp.l ?? 1e-6);
+    const kp = (mp.kp ?? 1.2e-4) * (w / l), lam = mp.lambda ?? 0;
+    const caps = {cgs: (mp.cgs ?? 0) + (mp.cgso ?? 0) * w, cgd: (mp.cgd ?? 0) + (mp.cgdo ?? 0) * w, cbd: [mp.cbd ?? 0, mp.pb ?? 0.8, mp.mj ?? 0.5]};
+    if (mp.level !== EKV_LEVEL) return {pol, ekv: false, channel: [vt, kp, lam, mp.gamma ?? 0, mp.phi ?? 0.6], charge: null, ...caps};
+    const phi = mp.phi ?? 0.7, gam = mp.gamma ?? 0.5, eta = mp.eta ?? 0;
+    const cox = (mp.cox ?? (mp.tox > 0 ? EPS_OX / mp.tox : 0)) * w * l, ivc = mp.ucrit > 0 ? 1 / (mp.ucrit * l) : 0;
+    return {pol, ekv: true, channel: [vt, phi, gam, kp, lam, eta, ivc, VT_NOM], charge: cox > 0 ? [vt, phi, gam, eta, cox, VT_NOM] : null, ...caps};
   });
+  // pol * [Vg, Vd, Vs, Vb], and the nodes in the same order.
+  const mosNodes = el => [el.nodes[1], el.nodes[0], el.nodes[2], el.nodes[3]];
+  const mosBias = (el, x, pol) => mosNodes(el).map(n => pol * vNode(x, n));
+  // Drain current and its derivatives by the gate, drain, source and bulk voltages.
+  const mosChannel = (el, x) => {
+    const m = mosParams(el), v = mosBias(el, x, m.pol);
+    if (m.ekv) {
+      const [ids, ...g] = SEL.ekv_channel(...v, ...m.channel);
+      return [m.pol * ids, g];
+    }
+    const [vg, vd, vs, vb] = v, a = [vg - vs, vd - vs, vb - vs, ...m.channel];
+    const gm = SEL.mos_gm(...a), gds = SEL.mos_gds(...a), gmb = SEL.mos_gmb(...a);
+    return [m.pol * SEL.mos_ids(...a), [gm, gds, -(gm + gds + gmb), gmb]];
+  };
+  // Channel thermal noise density, A^2/Hz.
+  const mosNoise = (el, x) => {
+    const m = mosParams(el);
+    if (!m.ekv) return (8 / 3) * BOLTZMANN_K * TEMP_K * Math.abs(mosChannel(el, x)[1][0]);
+    const [vt, phi, gam, beta, , eta, , ut] = m.channel;
+    return 4 * BOLTZMANN_K * TEMP_K * SEL.ekv_gn(...mosBias(el, x, m.pol), vt, phi, gam, beta, eta, ut);
+  };
   const jfetParams = memo(mname => {
     const m = deck.models[mname] || {type: 'njf', params: {}};
     const pol = m.type === 'pjf' ? -1 : 1, mp = m.params;
@@ -547,14 +574,15 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
             [[el.nodes[0], el.nodes[1], SEL.diode_c_z(vd, Is, nVt, tt, cj0, phi0, mj, bv, ibv, hasBv)]]);
         }
       } else if (k === 'M') {
-        const [nd, ng, ns, nb] = el.nodes, [pol, vt, kp, lam, cgs, cgd, cbd] = mosParams(el);
-        const vgs = pol * (vNode(x, ng) - vNode(x, ns)), vds = pol * (vNode(x, nd) - vNode(x, ns));
-        const ids = pol * SEL.mos_ids(vgs, vds, vt, kp, lam, gmin);
-        const gm = SEL.mos_gm(vgs, vds, vt, kp, lam, gmin), gds = SEL.mos_gds(vgs, vds, vt, kp, lam, gmin);
+        const [nd, ng, ns, nb] = el.nodes, {pol, charge, cgs, cgd, cbd} = mosParams(el), at = mosNodes(el);
+        const [ids, g] = mosChannel(el, x);
         addI(nd, ns, ids);
-        const idi = nodeIdx[nd] ?? -1, igi = nodeIdx[ng] ?? -1, isi = nodeIdx[ns] ?? -1;
-        if (idi >= 0) { J.add(idi, idi, gds); if (igi >= 0) J.add(idi, igi, gm); if (isi >= 0) J.add(idi, isi, -(gm + gds)); }
-        if (isi >= 0) { J.add(isi, isi, gm + gds); if (idi >= 0) J.add(isi, idi, -gds); if (igi >= 0) J.add(isi, igi, -gm); }
+        for (const n of [nd, ns]) { addI(nb, n, gmin * (vNode(x, nb) - vNode(x, n))); stampG(nb, n, gmin); } // as in SPICE, gmin sits across the two bulk junctions
+        for (let i = 0; i < 4; i++) stampGm(J, nd, ns, at[i], '0', g[i]);
+        if (charge) {
+          const qc = SEL.ekv_charge(...mosBias(el, x, pol), ...charge); // four charges, then dQ_i / dV_j by rows
+          for (let i = 0; i < 4; i++) stampCharge(`${el.name}:q${'gdsb'[i]}`, at[i], '0', pol * qc[i], at.map((n, j) => [n, '0', qc[4 + 4 * i + j]]));
+        }
         stampLinCap(`${el.name}:gs`, ng, ns, cgs);
         stampLinCap(`${el.name}:gd`, ng, nd, cgd);
         if (cbd[0] > 0) {
@@ -796,11 +824,9 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
         const id = SEL.diode_i_z(vd, Is, nVt, bv, ibv, hasBv, gmin), gd = SEL.diode_g_z(vd, Is, nVt, bv, ibv, hasBv, gmin);
         devInfo[el.name] = {kind: 'D', v: vd, i: id, gd, p: vd * id};
       } else if (el.kind === 'M') {
-        const [nd, ng, ns] = el.nodes, [pol, vt, kp, lam] = mosParams(el);
-        const vgs = pol * (vNode(x, ng) - vNode(x, ns)), vds = pol * (vNode(x, nd) - vNode(x, ns));
-        const id = pol * SEL.mos_ids(vgs, vds, vt, kp, lam, gmin);
-        const gm = SEL.mos_gm(vgs, vds, vt, kp, lam, gmin), gds = SEL.mos_gds(vgs, vds, vt, kp, lam, gmin);
-        devInfo[el.name] = {kind: 'M', vgs: pol * vgs, vds: pol * vds, i: id, gm, gds, p: (vNode(x, nd) - vNode(x, ns)) * id};
+        const [nd, ng, ns] = el.nodes, vgs = vNode(x, ng) - vNode(x, ns), vds = vNode(x, nd) - vNode(x, ns);
+        const [id, [gm, gds]] = mosChannel(el, x);
+        devInfo[el.name] = {kind: 'M', vgs, vds, i: id, gm, gds, p: vds * id};
       } else if (el.kind === 'J') {
         const [nd, ng, ns] = el.nodes, [pol, vto, beta, lam] = jfetParams(el.model);
         const vgs = pol * (vNode(x, ng) - vNode(x, ns)), vds = pol * (vNode(x, nd) - vNode(x, ns));
@@ -838,8 +864,12 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
         const [Is, nVt, tt, cj0, phi0, mj, bv, ibv, hasBv] = diodeParams(el.model);
         if (tt > 0 || cj0 > 0) stampC(el.nodes[0], el.nodes[1], SEL.diode_c_z(vNode(xOp, el.nodes[0]) - vNode(xOp, el.nodes[1]), Is, nVt, tt, cj0, phi0, mj, bv, ibv, hasBv));
       } else if (el.kind === 'M') {
-        const [nd, ng, ns, nb] = el.nodes, [pol, , , , cgs, cgd, cbd] = mosParams(el);
-        stampC(ng, ns, cgs); stampC(ng, nd, cgd); 
+        const [nd, ng, ns, nb] = el.nodes, {pol, charge, cgs, cgd, cbd} = mosParams(el), at = mosNodes(el);
+        stampC(ng, ns, cgs); stampC(ng, nd, cgd);
+        if (charge) {
+          const qc = SEL.ekv_charge(...mosBias(el, xOp, pol), ...charge);
+          for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) stampGm(Cac, at[i], '0', at[j], '0', qc[4 + 4 * i + j]);
+        }
         if (cbd[0] > 0) stampC(nb, nd, SEL.diode_c(pol * (vNode(xOp, nb) - vNode(xOp, nd)), 0, 1, 0, ...cbd));
       } else if (el.kind === 'J') {
         const [pol] = jfetParams(el.model);
@@ -921,9 +951,7 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
         const id = Math.abs(SEL.diode_i_z(vNode(xOp, el.nodes[0]) - vNode(xOp, el.nodes[1]), Is, nVt, bv, ibv, hasBv, 0));
         sources.push([i1, i2, 2 * Q_ELEM * id]);
       } else if (el.kind === 'M') {
-        const [nd, ng, ns] = el.nodes, [pol, vt, kp, lam] = mosParams(el);
-        const gm = SEL.mos_gm(pol * (vNode(xOp, ng) - vNode(xOp, ns)), pol * (vNode(xOp, nd) - vNode(xOp, ns)), vt, kp, lam, 0);
-        sources.push([nodeIdx[nd] ?? -1, nodeIdx[ns] ?? -1, (8 / 3) * BOLTZMANN_K * TEMP_K * Math.abs(gm)]);
+        sources.push([nodeIdx[el.nodes[0]] ?? -1, nodeIdx[el.nodes[2]] ?? -1, mosNoise(el, xOp)]);
       } else if (el.kind === 'J') {
         const [nd, ng, ns] = el.nodes, [pol, vto, beta, lam] = jfetParams(el.model);
         const gm = SEL.jfet_gm(pol * (vNode(xOp, ng) - vNode(xOp, ns)), pol * (vNode(xOp, nd) - vNode(xOp, ns)), vto, beta, lam, 0);
