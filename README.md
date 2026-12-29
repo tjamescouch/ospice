@@ -1,6 +1,6 @@
 # ospice
 
-Open Simulated Program with Integrated Circuit Emphasis — an analog SPICE circuit
+Open Simulation Program with Integrated Circuit Emphasis — an analog SPICE circuit
 simulator written on top of [SEL](https://github.com/tjamescouch/sel), drawn in
 monochrome on black.
 
