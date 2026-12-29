@@ -216,7 +216,7 @@ function expandSubckts(lines, subckts, prefix = '', nodeMap = {}) {
       }
     }
   }
-  return out;
+  return out.map(line => line.trimEnd());   // a line with nothing after its nodes or model would end in an empty token
 }
 
 export function parseDeck(text) {
