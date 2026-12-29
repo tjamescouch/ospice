@@ -38,6 +38,7 @@ brew install ngspice                                    # or apt-get install ngs
 | `ospice.py` | SPICE netlist/subcircuit parser, MNA `.op`/`.dc`/`.ac`/`.tran`, and adjoint `.noise`/`.sens` |
 | `reference.py` | independent closed-form answers (Lambert-W, exact ODE, Bode transfer functions), used only by tests |
 | `live.py` | compiles `sel/` to `viewer/devices.sel.mjs` and `viewer/live/*.wgsl` |
+| `viewer/sparse.mjs` | sparse LU for the browser engine: one Markowitz ordering, replayed across Newton steps and frequencies |
 | `viewer/schematic.mjs` | auto-layout monochrome IEEE SVG schematic with click-to-probe nodes |
 | `viewer/index.html` | zero-dependency monochrome SPICE workbench and WebGPU phosphor ensemble viewer |
 | `tests/ngspice_oracle.py`, `tests/fuzz_decks.py` | batch ngspice runner and the seeded 250-deck generator behind `tests/test_ngspice.py` |

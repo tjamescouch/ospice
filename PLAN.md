@@ -30,6 +30,7 @@ Written 2026-12-28. Lists what is built on `feat/workbench-schematic-and-adjoint
 - **2.2** Add `.option method=gear` (2nd-order BDF / Gear-2) so stiff switching converters and high-$Q$ inductive flybacks damp numerical ringing without needing snubber hacks.
   - **Status**: built in both engines (`tests/test_gear.py`). Boost and flyback decks whose switch node rings by 10 V and 50 V under the trapezoidal rule do not ring under gear, and match ngspice to 5e-3.
 - **2.3** Replace dense `Float64Array(dim * dim)` elimination in `viewer/spice.mjs` with compressed-sparse-column (CSC) Markowitz-ordered sparse `LU` (reusing the symbolic elimination tree across Newton steps and `.ac` frequency points) so 500–2,000-node post-layout decks solve under 20 ms in the browser.
+  - **Status**: built (`viewer/sparse.mjs`, `tests/test_sparse.py`, `tests/bench_mesh.mjs`). The 500-node mesh solves `.op` + 31-point `.ac` in 22.5 ms at best on an Apple-silicon Mac (61 ms on the first run in a fresh process, 1,260 ms before). 2,000 nodes take about 230 ms, so the 20 ms goal is not met at that size.
 - **Done when**: stiff boost/flyback converter decks converge without ringing under `method=gear`, adaptive `.tran` cuts step count by `>= 4x` on sparse pulse trains at equal accuracy, and a 500-node RC/MOS mesh solves `.op` + `.ac` in `< 50 ms` in Node.
 
 ### 3. Charge-Conserving Compact Semiconductor Models in `.sel`
