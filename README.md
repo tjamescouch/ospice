@@ -72,7 +72,7 @@ through `.dc`, `.ac`, `.tran` and `.noise`; every deck also solves `.op`.
 Both simulators are set to the same `kT/q`: ngspice uses the 2014 CODATA constants, ospice the
 2018 ones. ngspice's tolerances are tightened so its own error is small.
 
-`tests/test_mosfet.py` and `tests/test_gummel_poon.py` hold the Level-1 body effect and the full BJT
-model to the same limits. Nothing here covers `CBS` or
+`tests/test_mosfet.py`, `tests/test_gummel_poon.py` and `tests/test_flicker.py` hold the Level-1 body
+effect, the full BJT model and 1/f noise (`KF`, `AF`, and `NLEV` 0 to 3 on a MOSFET) to the same limits. Nothing here covers `CBS` or
 bulk junction current (ospice has neither), the `LEVEL=44` equations (ngspice has no such model), `PULSE` with zero rise or fall time, `.ic`, `.subckt`, `.sens`, temperatures other
 than 27 C, or circuits that oscillate on their own. The WebGPU ensemble is checked separately.

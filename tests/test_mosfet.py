@@ -104,7 +104,7 @@ def test_thermal_noise_is_nyquist_at_zero_bias_and_shot_noise_in_weak_inversion(
         el = next(e for e in c.deck.elements if e.kind == "M")
         x = c.solve_nr()[0]
         i, g = c._mos_channel(el, x)
-        return i, g, c._mos_noise(el, x)
+        return i, g, c._mos_noise(el, x)[0]
     for vg in (0.2, 0.6, 2.0):
         _, g, s = bias(0.0, vg)
         assert s == pytest.approx(4 * ospice.BOLTZMANN_K * ospice.TEMP_K * g[1], rel=1e-3)

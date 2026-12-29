@@ -55,7 +55,7 @@ def device_fns() -> dict[str, Any]:
     prog = sel.Program((HERE / "sel" / "devices.sel").read_text())
     names = [
         "diode_i_z", "diode_g_z", "diode_q", "diode_c", "diode_q_z", "diode_c_z",
-        "mos_ids", "mos_gm", "mos_gds", "mos_gmb",
+        "mos_ids", "mos_gm", "mos_gds", "mos_gmb", "mos_gn",
         "ekv_gn",
         "jfet_ids", "jfet_gm", "jfet_gds",
     ]
@@ -531,7 +531,7 @@ def newton_poly(ts: list[float], d: list[np.ndarray], t: float) -> np.ndarray:
 
 
 EKV_LEVEL = 44.0             # .model LEVEL that selects the EKV-style MOSFET; anything else is Level 1
-EPS_OX = 3.9 * 8.8541878128e-12
+EPS_OX = 3.9 * 8.854214871e-12  # SPICE's value, 3e-6 above the physical one
 
 
 class MosParams(NamedTuple):
@@ -618,13 +618,19 @@ class MNACircuit:
         has_bv = 1.0 if bv > 0.0 else 0.0
         return Is, n * VT_NOM, tt, cj0, phi0, mj, (bv if bv > 0.0 else 100.0), ibv, has_bv
 
+    def _mos_size(self, el: Element) -> tuple[float, float, float]:
+        """Width, length, and oxide capacitance per area (0 when the model gives none)."""
+        _, mp = self.deck.models.get(el.model, ("nmos", {}))
+        w = el.extra.get("w", mp.get("w", 10e-6))
+        l = max(1e-12, el.extra.get("l", mp.get("l", 1e-6)))
+        return w, l, mp.get("cox", EPS_OX / mp["tox"] if mp.get("tox", 0.0) > 0.0 else 0.0)
+
     def _mos_params(self, el: Element) -> MosParams:
         mtype, mp = self.deck.models.get(el.model, ("nmos", {}))
         pol = -1.0 if mtype == "pmos" else 1.0
         vt_raw = mp.get("vto", mp.get("vt0", 0.7 * pol))
         vt = abs(vt_raw) if (pol < 0 and vt_raw < 0) else pol * vt_raw
-        w = el.extra.get("w", mp.get("w", 10e-6))
-        l = max(1e-12, el.extra.get("l", mp.get("l", 1e-6)))
+        w, l, cox = self._mos_size(el)
         kp = mp.get("kp", 1.2e-4) * (w / l)
         lam = mp.get("lambda", 0.0)
         cgs = mp.get("cgs", 0.0) + mp.get("cgso", 0.0) * w
@@ -633,7 +639,7 @@ class MNACircuit:
         if mp.get("level", 1.0) != EKV_LEVEL:
             return MosParams(pol, False, (vt, kp, lam, mp.get("gamma", 0.0), mp.get("phi", 0.6)), (), cgs, cgd, cbd)
         phi, gam, eta = mp.get("phi", 0.7), mp.get("gamma", 0.5), mp.get("eta", 0.0)
-        cox = mp.get("cox", EPS_OX / mp["tox"] if mp.get("tox", 0.0) > 0.0 else 0.0) * w * l
+        cox *= w * l
         ivc = 1.0 / (mp["ucrit"] * l) if mp.get("ucrit", 0.0) > 0.0 else 0.0
         return MosParams(pol, True, (vt, phi, gam, kp, lam, eta, ivc, VT_NOM), (vt, phi, gam, eta, cox, VT_NOM) if cox > 0.0 else (), cgs, cgd, cbd)
 
@@ -653,13 +659,32 @@ class MNACircuit:
         gm, gds, gmb = fns["mos_gm"](*a), fns["mos_gds"](*a), fns["mos_gmb"](*a)
         return m.pol * fns["mos_ids"](*a), (gm, gds, -(gm + gds + gmb), gmb)
 
-    def _mos_noise(self, el: Element, x: np.ndarray) -> float:
-        """Channel thermal noise density, A^2/Hz."""
+    def _flicker(self, el: Element, current: float) -> tuple[float, float]:
+        """Flicker noise as (a, b): density a / f^b in A^2/Hz, from the model's KF and AF."""
+        _, mp = self.deck.models.get(el.model, ("", {}))
+        return mp.get("kf", 0.0) * abs(current) ** mp.get("af", 1.0), 1.0
+
+    def _mos_noise(self, el: Element, x: np.ndarray) -> tuple[float, float, float]:
+        """Channel noise: thermal density in A^2/Hz, then flicker as _flicker has it."""
         m = self._mos_params(el)
+        ids, (gm, *_) = self._mos_channel(el, x)
+        _, mp = self.deck.models.get(el.model, ("", {}))
+        nlev = mp.get("nlev", 2.0)
         if m.ekv:
             vt, phi, gam, beta, _, eta, _, ut = m.channel
-            return 4.0 * BOLTZMANN_K * TEMP_K * self.fns["ekv_gn"](*self._mos_bias(el, x, m.pol), vt, phi, gam, beta, eta, ut)
-        return (8.0 / 3.0) * BOLTZMANN_K * TEMP_K * abs(self._mos_channel(el, x)[1][0])
+            thermal = 4.0 * BOLTZMANN_K * TEMP_K * self.fns["ekv_gn"](*self._mos_bias(el, x, m.pol), vt, phi, gam, beta, eta, ut)
+        elif nlev == 3.0:
+            vg, vd, vs, vb = self._mos_bias(el, x, m.pol)
+            vt, kp, _, gam, phi = m.channel
+            thermal = (8.0 / 3.0) * BOLTZMANN_K * TEMP_K * self.fns["mos_gn"](vg - vs, vd - vs, vb - vs, vt, kp, gam, phi)
+        else:
+            thermal = (8.0 / 3.0) * BOLTZMANN_K * TEMP_K * abs(gm)
+        w, l, cox = self._mos_size(el)
+        cox = cox or EPS_OX / 1e-7   # SPICE assumes 100 nm of oxide if not told
+        if nlev >= 2.0:
+            return thermal, mp.get("kf", 0.0) * gm**2 / (cox * w * l), mp.get("af", 1.0)
+        a, b = self._flicker(el, ids)
+        return thermal, a / (cox * l * (w if nlev == 1.0 else l)), b
 
     def _jfet_params(self, mname: str) -> tuple[float, float, float, float]:
         mtype, mp = self.deck.models.get(mname, ("njf", {}))
@@ -1095,7 +1120,7 @@ class MNACircuit:
         return dict(kind="ac", freq=freqs, traces=traces, op=self.pack_point(x_op), worst_kcl=kcl_op)
 
     def run_noise(self, out_node: str, vin_name: str, sweep_kind: str, pts: int, fstart: float, fstop: float) -> dict[str, Any]:
-        """Adjoint MNA small-signal Johnson thermal + semiconductor shot noise density (V/sqrt(Hz))."""
+        """Adjoint MNA small-signal thermal, shot and flicker noise density (V/sqrt(Hz))."""
         x_op, _, kcl_op, _ = self.solve_nr()
         _, J_dc, _ = self.eval_residual_and_jacobian(x_op)
         C_ac, b_ac = self._build_ac_reactive(x_op)
@@ -1105,34 +1130,33 @@ class MNACircuit:
         e_out = np.zeros(self.dim, dtype=np.complex128)
         e_out[out_i] = 1.0
 
-        # Precompute branch current noise spectral densities S_i (A^2 / Hz) at DC operating point
+        # Each source as (from, to, white, a, b): current noise white + a / f^b, in A^2/Hz, at the operating point
         fns = self.fns
-        noise_sources: list[tuple[str, int, int, float]] = []
+        noise_sources: list[tuple[int, int, float, float, float]] = []
+        at = lambda n: self.node_idx.get(n, -1)
         for el in self.deck.elements:
-            i1, i2 = self.node_idx.get(el.nodes[0], -1) if el.nodes else -1, self.node_idx.get(el.nodes[1], -1) if len(el.nodes) > 1 else -1
             if el.kind == "R":
                 si = 4.0 * BOLTZMANN_K * TEMP_K / max(1e-15, el.val)
-                noise_sources.append((el.name, i1, i2, si))
+                noise_sources.append((at(el.nodes[0]), at(el.nodes[1]), si, 0.0, 1.0))
             elif el.kind == "D":
                 Is, nVt, _, _, _, _, bv, ibv, has_bv = self._diode_params(el.model)
                 vd = self.v_node(x_op, el.nodes[0]) - self.v_node(x_op, el.nodes[1])
                 id_dc = abs(fns["diode_i_z"](vd, Is, nVt, bv, ibv, has_bv, 0.0))
-                noise_sources.append((el.name, i1, i2, 2.0 * Q_ELEM * id_dc))
+                noise_sources.append((at(el.nodes[0]), at(el.nodes[1]), 2.0 * Q_ELEM * id_dc, *self._flicker(el, id_dc)))
             elif el.kind == "M":
                 nd, _, ns, _ = el.nodes
-                noise_sources.append((el.name, self.node_idx.get(nd, -1), self.node_idx.get(ns, -1), self._mos_noise(el, x_op)))
+                noise_sources.append((at(nd), at(ns), *self._mos_noise(el, x_op)))
             elif el.kind == "J":
                 nd, ng, ns = el.nodes
                 pol, vto, beta, lam = self._jfet_params(el.model)
-                gm = fns["jfet_gm"](pol * (self.v_node(x_op, ng) - self.v_node(x_op, ns)),
-                                    pol * (self.v_node(x_op, nd) - self.v_node(x_op, ns)), vto, beta, lam, 0.0)
-                noise_sources.append((el.name, self.node_idx.get(nd, -1), self.node_idx.get(ns, -1), (8.0 / 3.0) * BOLTZMANN_K * TEMP_K * abs(gm)))
+                a = (pol * (self.v_node(x_op, ng) - self.v_node(x_op, ns)), pol * (self.v_node(x_op, nd) - self.v_node(x_op, ns)), vto, beta, lam, 0.0)
+                noise_sources.append((at(nd), at(ns), (8.0 / 3.0) * BOLTZMANN_K * TEMP_K * abs(fns["jfet_gm"](*a)), *self._flicker(el, fns["jfet_ids"](*a))))
             elif el.kind == "Q":
                 nc, nb, ne = el.nodes
                 pol, currents, *_ = self._bjt_params(el.model)
                 ic_dc, ib_dc = map(abs, fns["bjt_currents"](*self._bjt_bias(el, x_op, pol), *currents, 0.0)[:2])
-                noise_sources.append((f"{el.name}:ic", self.node_idx.get(nc, -1), self.node_idx.get(ne, -1), 2.0 * Q_ELEM * ic_dc))
-                noise_sources.append((f"{el.name}:ib", self.node_idx.get(nb, -1), self.node_idx.get(ne, -1), 2.0 * Q_ELEM * ib_dc))
+                noise_sources.append((at(nc), at(ne), 2.0 * Q_ELEM * ic_dc, 0.0, 1.0))
+                noise_sources.append((at(nb), at(ne), 2.0 * Q_ELEM * ib_dc, *self._flicker(el, ib_dc)))
 
         onoise = np.zeros(len(freqs), dtype=np.float64)
         inoise = np.zeros(len(freqs), dtype=np.float64)
@@ -1144,9 +1168,9 @@ class MNACircuit:
             Y = J_dc.astype(np.complex128) + 1j * (2.0 * math.pi * float(f_hz)) * C_ac
             adj = np.linalg.solve(Y.T, e_out)
             sv = 0.0
-            for _, n1, n2, si in noise_sources:
+            for n1, n2, white, a, b in noise_sources:
                 z_tr = (adj[n1] if n1 >= 0 else 0.0) - (adj[n2] if n2 >= 0 else 0.0)
-                sv += float(abs(z_tr) ** 2) * si
+                sv += float(abs(z_tr) ** 2) * (white + a / float(f_hz) ** b)
             onoise[k] = math.sqrt(max(0.0, sv))
             if vin_name in self.branch_idx:
                 gain = abs(np.linalg.solve(Y, b_vin)[out_i])
