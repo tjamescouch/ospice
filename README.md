@@ -21,7 +21,19 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 - **Differentiable Sizing, WebGPU `.mc` & Mixed-Signal Verilog**: Automatic component sizing (`.optimize`), 4,096-trial WebGPU Monte Carlo yield histograms (`.mc`), and mixed-signal Verilog/LUT4 co-simulation (`.digital`).
 - **Held to `ngspice`**: Verified across closed-form theory and 250 seeded multi-family SPICE decks against `ngspice` in CI.
 
+## Verification & Known Limits
+
+- **Checked in CI on every push** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
+  - **250 seeded decks against `ngspice`** ([`tests/test_ngspice.py`](tests/test_ngspice.py)): 7 circuit families solved by `ngspice`, `src/ospice.py`, and `viewer/spice.mjs` (`1e-6` relative with `1e-9` V/A floor on `.op`/`.dc`/`.ac`, `1e-6` relative with *no* floor on `.noise`, `5e-3` of peak on `.tran`).
+  - **Per-feature verification**: adaptive LTE `.tran` step control (`test_step_control.py`), `.option method=gear` stiff converters (`test_gear.py`), Markowitz sparse LU (`test_sparse.py`, `bench_mesh.mjs`), `LEVEL=44` MOSFET subthreshold slope & 1,000-cycle charge conservation (`test_mosfet.py`), Gummel–Poon BJTs (`test_gummel_poon.py`), `1/f` flicker noise (`test_flicker.py`), `.optimize` filter & op-amp synthesis (`test_optimize.py`), WebGPU float32-vs-float64 `.mc` on software Vulkan (`test_mc.py`), headless Chrome schematic + ARIA DOM interaction (`test_schematic.py`), and Icarus Verilog + `ngspice` closed-loop `.digital` buck co-simulation (`test_digital.py`).
+- **No external compiler needed to run or test**: Compiled `.sel` outputs (`viewer/devices.sel.mjs`, `viewer/devices.wgsl.mjs`, `viewer/live/*.wgsl`, `viewer/buck.cir`) are committed as standalone files. Serving the app and running the full CI test suite only need Python, Node, `ngspice`, and `iverilog`; `sel2metal` (`src/live.py`) and `sel2rtl` (`src/buck.py`) are only needed when changing `sel/*.sel`.
+- **Known limits**:
+  - **Device scope**: MOSFETs implement Level-1 (with body effect) and EKV-style continuous-inversion `LEVEL=44` (checked against theory and charge conservation, not foundry BSIM3/BSIM4/PSP model cards); Gummel–Poon BJTs omit `RBM`/`IRB`, `XTF`/`VTF`/`ITF`, `XCJC`, and substrate capacitance. No transmission lines, saturating cores, `.temp` sweeps, or `.pz`.
+  - **Browser-only & performance caveats**: `.mc` and `.digital` run in `viewer/spice.mjs` (not `src/ospice.py`). `.optimize` uses exact adjoint gradients on `.op`/`.dc`/`.ac` and finite differences on `.tran`. WebGPU `.mc` wall-clock speed depends on client GPU hardware (CI verifies numerical agreement on Mesa software Vulkan, not GPU throughput).
+
 ## Documentation & Examples
 
 - **[Example Gallery (`examples/`)](examples/README.md)** — visual gallery of solved SPICE decks with direct `#deck=` oscilloscope links.
 - **[Technical Reference (`docs/REFERENCE.md`)](docs/REFERENCE.md)** — schematic shortcuts, CRT scope controls, `LEVEL=44` MOSFET parameters, `.optimize` / `.mc` / `.digital` syntax, and repository map.
+- **[Implementation Status & Roadmap (`docs/PLAN.md`)](docs/PLAN.md)** — completed stages 1–5, departures, and open work.
+- **License**: [MIT](LICENSE).
