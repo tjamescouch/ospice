@@ -65,5 +65,5 @@ Because `sel/devices.sel` and the MNA adjoint already exist, `ospice` can optimi
 
 1. **Adjoint `.tran` Sensitivity in `.optimize`**: `.op`, `.dc`, and `.ac` sizing targets use exact MNA transpose gradients, whereas `.tran` targets currently use central finite differences over fixed steps.
 2. **2,000+ Node Sparse LU Throughput**: Markowitz CSC LU (`viewer/sparse.mjs`) solves the 500-node mesh `.op` + 31-point `.ac` in ~22 ms (`< 50 ms` target met), while 2,000 nodes take ~220 ms.
-3. **Additional SPICE Primitives & Temperature Sweeps**: Transmission lines (`T`/`O`), `.temp` temperature dependence across semiconductor junctions, `.pz` pole-zero extraction, and Gummel–Poon `RBM`/`IRB`/`XTF`/`XCJC`.
+3. **Additional SPICE Primitives & Temperature Sweeps**: Transmission lines (`T`/`O`), sweeps over temperature (`.temp` itself works, one temperature per deck), `.pz` pole-zero extraction, Gummel–Poon `RBM`/`IRB`, MOSFET `LEVEL` 2 and 3, and `{expression}` values on element lines.
 4. **Hardware GPU Timing Benchmarks**: Add reproducible GPU benchmark scripts characterizing `.mc` wall-clock scaling across discrete and Apple Silicon GPUs (separate from CI's software-Vulkan correctness check).

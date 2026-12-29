@@ -188,7 +188,7 @@ R3 n1 0 2k
     src = (ospice.HERE / "sel" / "devices.sel").read_text() + "\n" + (ospice.HERE / "sel" / "cocontent.sel").read_text()
     p = sel.Program(src, data=dict(
         N=2, G=np.zeros((2, 2)),
-        Ggnd=np.array([1e-3 + 0.25e-3 + ospice.GMIN_DEFAULT, 0.5e-3 + ospice.GMIN_DEFAULT]),
+        Ggnd=np.array([1e-3 + 0.25e-3, 0.5e-3]),
         Iext=np.array([5.0 * 1e-3, 0.0]), Ad=np.array([[1.0, -1.0]]),
         Voff_d=np.array([0.0]), Is_d=np.array([2e-14]), nVt_d=np.array([ospice.VT_NOM]),
         gmin=ospice.GMIN_DEFAULT,

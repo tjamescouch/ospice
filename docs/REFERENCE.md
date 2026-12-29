@@ -48,13 +48,14 @@ Smooth from weak to strong inversion with charge-conserving terminal charges sum
 | --- | --- |
 | `sel/` | Symbolic semiconductor physics (`devices.sel`), Millar co-content (`cocontent.sel`), 2,048-circuit ensemble (`ensemble.sel`, `live.sel`), and digital buck law (`buck.sel`) |
 | `src/ospice.py` | Reference Python SPICE parser, MNA `.op`/`.dc`/`.ac`/`.tran`, and adjoint `.noise`/`.sens` |
+| `src/equations.py` | The circuit equations and their Jacobian as arrays, for `src/ospice.py`: each device law is evaluated once per Newton iteration for all its devices |
 | `src/optimize.py` | Differentiable `.optimize` circuit sizing via L-BFGS-B |
 | `src/live.py` | Lowers `sel/` through `sel2metal` to `viewer/devices.sel.mjs` and WebGPU WGSL shaders |
 | `src/buck.py` | Compiles `sel/buck.sel` via `sel2rtl` into `viewer/buck.cir` |
 | `src/run.py` | Local `127.0.0.1:8766` static server for `viewer/` |
 | `viewer/` | Zero-backend browser workbench, IEEE schematic editor, CRT oscilloscope, and WebGPU engines |
 | `tests/` | Closed-form theory (`src/reference.py`), variational checks, and 250-deck `ngspice` differential fuzz corpus |
-| `tests/corpus/` | 64 pinned SPICE decks from 19 MIT-licensed GitHub projects + 25 reference circuits compared against `ngspice` |
+| `tests/corpus/` | 64 pinned SPICE decks from 19 MIT-licensed GitHub projects + 26 reference circuits compared against `ngspice` |
 
 ## External MIT-Licensed SPICE Corpus (`tests/corpus/`)
 
@@ -62,6 +63,6 @@ Smooth from weak to strong inversion with charge-conserving terminal charges sum
 .venv/bin/python tests/corpus/corpus.py                    # all decks; --filter spicesharp for a subset
 ```
 
-`tests/corpus/manifest.json` pins SPICE decks from MIT-licensed projects on GitHub to exact commit hashes alongside 25 reference circuits (`tests/corpus/circuits/`: op-amps, stiff and switching transients, extreme values, MOSFET and BJT models). The runner caches decks under `.cache/corpus`, solves each with `ngspice`, `src/ospice.py`, and `viewer/spice.mjs`, and checks every node voltage and source current (`1e-6` relative with `1e-9` floor on `.op`/`.dc`/`.ac`, `1e-6` relative with no floor on `.noise`, `5e-3` of peak on `.tran`). `ngspice` judges a transient only if a 4× tighter step limit moves its own answer by less than half the limit.
+`tests/corpus/manifest.json` pins SPICE decks from MIT-licensed projects on GitHub to exact commit hashes alongside 26 reference circuits (`tests/corpus/circuits/`: op-amps, stiff and switching transients, extreme values, MOSFET and BJT models). The runner caches decks under `.cache/corpus`, solves each with `ngspice`, `src/ospice.py`, and `viewer/spice.mjs`, and checks every node voltage and source current (`1e-6` relative with `1e-9` floor on `.op`/`.dc`/`.ac`, `1e-6` relative with no floor on `.noise`, `5e-3` of peak on `.tran`). `ngspice` judges a transient only if a 4× tighter step limit moves its own answer by less than half the limit.
 
 `tests/corpus/baseline.json` records how each deck fares in each engine (`ok`, `wrong`, `refused`, `unsolved`, `crash`, or `timeout`). Many external decks are not `ok` yet, and the report lists every non-passing deck with its first difference; a run fails whenever any deck regresses or improves until `--update-baseline` records the new state. Untrusted `.control` blocks and `*#` shell comments are stripped before invoking `ngspice`, and file-reading cards or out-of-repo includes are refused (`tests/test_corpus.py`). `.github/workflows/corpus.yml` runs nightly and on engine/corpus pull requests.

@@ -1,0 +1,23 @@
+* The inverting op-amp with its inputs swapped: positive feedback, so more than one operating point
+VCC vcc 0 12
+VEE vee 0 -12
+VIN in 0 DC 0 AC 1 SIN(0 0.1 1k)
+R1 in inn 10k
+R2 out inn 100k
+Q1 c1 0 e QN
+Q2 c2 inn e QN
+IT e vee 200u
+Q3 c1 c1 vcc QP
+Q4 c2 c1 vcc QP
+Q5 out c2 vcc QP
+IL out vee 1m
+CC out z 300p
+RZ z c2 300
+RL out 0 10k
+.model QN NPN(IS=1e-15 BF=200 VAF=100 CJE=1p CJC=1p TF=0.3n)
+.model QP PNP(IS=1e-15 BF=80 VAF=60 CJE=1p CJC=1p TF=1n)
+.op
+.ac dec 10 10 10meg
+.noise v(out) VIN dec 5 10 1meg
+.tran 1u 1m
+.end

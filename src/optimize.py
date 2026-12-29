@@ -149,6 +149,9 @@ class Problem:
             el.extra[f] = v
         else:
             setattr(el, f, v)
+        for ckt in (self.ckt, self.fixed):
+            if ckt:
+                ckt.reset()
 
     def _response(self, G: np.ndarray, C: np.ndarray, b: np.ndarray, node: str, f: float) -> complex:
         return np.linalg.solve(G + 2j * math.pi * f * C, b)[self.ckt.node_idx[node]]

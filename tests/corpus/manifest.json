@@ -599,6 +599,11 @@
    "about": "Bipolar op-amp, inverting by ten: operating point, gain, noise and a sine"
   },
   {
+   "id": "opamp-latch",
+   "deck": "opamp_latch.cir",
+   "about": "The inverting op-amp with its inputs swapped: positive feedback, so more than one operating point, and the engines may settle on different ones"
+  },
+  {
    "id": "opamp-macro-schmitt",
    "deck": "opamp_macro_schmitt.cir",
    "about": "Op-amp macromodel with a rail clamp, as a comparator with hysteresis"

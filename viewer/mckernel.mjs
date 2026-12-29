@@ -7,7 +7,7 @@
 // This is exactly zero at d = 0 for a nominal trial, and its rounding error shrinks with the spread.
 import DEVICES from './devices.wgsl.mjs';
 
-export const PARAMS = {D: 9, M: 22, J: 8, Q: 33};       // parameters per device; see deviceParams in mc.mjs
+export const PARAMS = {D: 13, M: 36, J: 9, Q: 44};       // parameters per device; see deviceParams in mc.mjs
 export const KINDS = 'DMJQ';
 // A nominal step is a, b, c and the output it belongs to (-1 for none), then x0, then x0's change over the step:
 //   dq/dt = a (q - q1) + b (q1 - q2) + c dq1/dt
@@ -64,23 +64,19 @@ fn swing(p: ptr<function, Dev>, a: i32, b: i32, c: i32, e: i32, y: f32) {
   (*p).c[4 * a + c] += y; (*p).c[4 * a + e] -= y; (*p).c[4 * b + c] -= y; (*p).c[4 * b + e] += y;
 }
 const GMIN: f32 = ${s.gmin};
-const UT: f32 = ${s.ut};
 `;
   const models = {
     D: `
 fn eval_D(v: vec4f, b: i32, o: i32) -> Dev {
   var y: Dev; let u = v.x - v.y;
-  let Is = par(b, o, 0); let nVt = par(b, o, 1); let tt = par(b, o, 2); let cj = par(b, o, 3); let phi = par(b, o, 4); let mj = par(b, o, 5);
-  let bv = par(b, o, 6); let ibv = par(b, o, 7); let has = par(b, o, 8);
-  flow(&y, 0, 1, diode_i_z(u, Is, nVt, bv, ibv, has, GMIN)); slope(&y, 0, 1, 0, 1, diode_g_z(u, Is, nVt, bv, ibv, has, GMIN));
-  if (tt > 0.0 || cj > 0.0) {
-    store(&y, 0, 1, diode_q_z(u, Is, nVt, tt, cj, phi, mj, bv, ibv, has)); swing(&y, 0, 1, 0, 1, diode_c_z(u, Is, nVt, tt, cj, phi, mj, bv, ibv, has));
-  }
+  let r = diode_all(u, ${Array.from({length: 5}, (_, k) => `par(b, o, ${k})`).join(', ')}, GMIN, ${Array.from({length: 7}, (_, k) => `par(b, o, ${5 + k})`).join(', ')});
+  flow(&y, 0, 1, r[0]); slope(&y, 0, 1, 0, 1, r[1]);
+  if (par(b, o, 12) > 0.5) { store(&y, 0, 1, r[2]); swing(&y, 0, 1, 0, 1, r[3]); }
   return y;
 }
 fn limit_D(v0: vec4f, v1: vec4f, b: i32, o: i32) -> f32 {
   let a = v0.x - v0.y; let z = v1.x - v1.y; let nVt = par(b, o, 1);
-  if (par(b, o, 8) > 0.5 && -z - par(b, o, 6) > 0.0) { return keep(-a - par(b, o, 6), -z - par(b, o, 6), nVt, par(b, o, 7)); }
+  if (par(b, o, 4) > 0.5 && -z - par(b, o, 2) > 0.0) { return keep(-a - par(b, o, 2), -z - par(b, o, 2), nVt, par(b, o, 3)); }
   return keep(a, z, nVt, par(b, o, 0));
 }`,
     // Terminals: gate, drain, source, bulk.
@@ -101,26 +97,35 @@ fn eval_M(v: vec4f, b: i32, o: i32) -> Dev {
     flow(&y, 1, 2, pol * mos_ids(pol * gs, pol * ds, pol * bs, p0, p1, p2, p3, p4));
     slope(&y, 1, 2, 0, 2, gm); slope(&y, 1, 2, 1, 2, gds); slope(&y, 1, 2, 3, 2, gmb);
   }
-  flow(&y, 3, 1, GMIN * (v.w - v.y)); slope(&y, 3, 1, 3, 1, GMIN);
-  flow(&y, 3, 2, GMIN * (v.w - v.z)); slope(&y, 3, 2, 3, 2, GMIN);
-  if (par(b, o, 7) > 0.5) {
+  for (var j = 0; j < 2; j++) {                           // the bulk-drain and bulk-source junctions
+    let p = 22 + 7 * j; let n = 1 + j; let u = pol * (v.w - v[n]); let Is = par(b, o, p); let ut = par(b, o, p + 1);
+    flow(&y, 3, n, pol * diode_i_z(u, Is, ut, 100.0, 0.0, 0.0, GMIN)); slope(&y, 3, n, 3, n, diode_g_z(u, Is, ut, 100.0, 0.0, 0.0, GMIN));
+    let c0 = par(b, o, p + 2); let pb = par(b, o, p + 3); let c1 = par(b, o, p + 5);
+    if (c0 > 0.0) { let mj = par(b, o, p + 4); store(&y, 3, n, pol * diode_q(u, 0.0, 1.0, 0.0, c0, pb, mj)); swing(&y, 3, n, 3, n, diode_c(u, 0.0, 1.0, 0.0, c0, pb, mj)); }
+    if (c1 > 0.0) { let mj = par(b, o, p + 6); store(&y, 3, n, pol * diode_q(u, 0.0, 1.0, 0.0, c1, pb, mj)); swing(&y, 3, n, 3, n, diode_c(u, 0.0, 1.0, 0.0, c1, pb, mj)); }
+  }
+  if (par(b, o, 1) > 0.5 && par(b, o, 7) > 0.5) {
     let r = ekv_charge(vg, vd, vs, vb, par(b, o, 16), par(b, o, 17), par(b, o, 18), par(b, o, 19), par(b, o, 20), par(b, o, 21));
     for (var i = 0; i < 4; i++) { y.q[i] += pol * r[i]; for (var j = 0; j < 4; j++) { y.c[4 * i + j] += r[4 + 4 * i + j]; } }
   }
-  let cgs = par(b, o, 2); let cgd = par(b, o, 3); let cbd = par(b, o, 4);
+  let cgs = par(b, o, 2); let cgd = par(b, o, 3); let cgb = par(b, o, 4);
   store(&y, 0, 2, cgs * (v.x - v.z)); swing(&y, 0, 2, 0, 2, cgs);
   store(&y, 0, 1, cgd * (v.x - v.y)); swing(&y, 0, 1, 0, 1, cgd);
-  if (cbd > 0.0) {
-    let u = pol * (v.w - v.y);
-    store(&y, 3, 1, pol * diode_q(u, 0.0, 1.0, 0.0, cbd, par(b, o, 5), par(b, o, 6))); swing(&y, 3, 1, 3, 1, diode_c(u, 0.0, 1.0, 0.0, cbd, par(b, o, 5), par(b, o, 6)));
-  }
+  store(&y, 0, 3, cgb * (v.x - v.w)); swing(&y, 0, 3, 0, 3, cgb);
   return y;
 }
-fn limit_M(v0: vec4f, v1: vec4f, b: i32, o: i32) -> f32 { return 1.0; }`,
+fn limit_M(v0: vec4f, v1: vec4f, b: i32, o: i32) -> f32 {
+  let pol = par(b, o, 0); var s = 1.0;
+  for (var j = 0; j < 2; j++) {
+    let Is = par(b, o, 22 + 7 * j); let n = 1 + j;
+    if (Is > 0.0) { s = min(s, keep(pol * (v0.w - v0[n]), pol * (v1.w - v1[n]), par(b, o, 23 + 7 * j), Is)); }
+  }
+  return s;
+}`,
     // Terminals: drain, gate, source.
     J: `
 fn eval_J(v: vec4f, b: i32, o: i32) -> Dev {
-  var y: Dev; let pol = par(b, o, 0); let vto = par(b, o, 1); let beta = par(b, o, 2); let lam = par(b, o, 3); let Is = par(b, o, 4);
+  var y: Dev; let pol = par(b, o, 0); let vto = par(b, o, 1); let beta = par(b, o, 2); let lam = par(b, o, 3); let Is = par(b, o, 4); let UT = par(b, o, 8);
   let gs = pol * (v.y - v.z); let ds = pol * (v.x - v.z); let gd = pol * (v.y - v.x);
   flow(&y, 0, 2, pol * jfet_ids(gs, ds, vto, beta, lam, 0.0));
   slope(&y, 0, 2, 1, 2, jfet_gm(gs, ds, vto, beta, lam, 0.0)); slope(&y, 0, 2, 0, 2, jfet_gds(gs, ds, vto, beta, lam, 0.0));
@@ -132,10 +137,10 @@ fn eval_J(v: vec4f, b: i32, o: i32) -> Dev {
   return y;
 }
 fn limit_J(v0: vec4f, v1: vec4f, b: i32, o: i32) -> f32 {
-  let pol = par(b, o, 0); let Is = par(b, o, 4);
+  let pol = par(b, o, 0); let Is = par(b, o, 4); let UT = par(b, o, 8);
   return min(keep(pol * (v0.y - v0.z), pol * (v1.y - v1.z), UT, Is), keep(pol * (v0.y - v0.x), pol * (v1.y - v1.x), UT, Is));
 }`,
-    // Terminals: collector, base, emitter.
+    // Terminals: collector, base, emitter, substrate.
     Q: `
 fn eval_Q(v: vec4f, b: i32, o: i32) -> Dev {
   var y: Dev; let pol = par(b, o, 0); let be = pol * (v.y - v.z); let bc = pol * (v.y - v.x);
@@ -143,12 +148,20 @@ fn eval_Q(v: vec4f, b: i32, o: i32) -> Dev {
   flow(&y, 0, 2, pol * r[0]); slope(&y, 0, 2, 1, 2, r[2]); slope(&y, 0, 2, 1, 0, r[3]);
   flow(&y, 1, 2, pol * r[1]); slope(&y, 1, 2, 1, 2, r[4]); slope(&y, 1, 2, 1, 0, r[5]);
   if (par(b, o, 1) > 0.5) {
-    let q = bjt_base_charge(be, bc, ${Array.from({length: 11}, (_, k) => `par(b, o, ${16 + k})`).join(', ')});
+    let q = bjt_base_charge(be, bc, ${Array.from({length: 14}, (_, k) => `par(b, o, ${16 + k})`).join(', ')});
     store(&y, 1, 2, pol * q[0]); swing(&y, 1, 2, 1, 2, q[1]); swing(&y, 1, 2, 1, 0, q[2]);
   }
   if (par(b, o, 2) > 0.5) {
-    let Is = par(b, o, 27); let nr = par(b, o, 28); let tr = par(b, o, 29); let cj = par(b, o, 30); let vj = par(b, o, 31); let mj = par(b, o, 32);
+    let Is = par(b, o, 30); let nr = par(b, o, 31); let tr = par(b, o, 32); let cj = par(b, o, 33); let vj = par(b, o, 34); let mj = par(b, o, 35);
     store(&y, 1, 0, pol * diode_q(bc, Is, nr, tr, cj, vj, mj)); swing(&y, 1, 0, 1, 0, diode_c(bc, Is, nr, tr, cj, vj, mj));
+  }
+  // The substrate junction, at the collector or (in a lateral device) the base.
+  let lateral = par(b, o, 36) > 0.5; let n = select(0, 1, lateral); let sp = select(pol, -pol, lateral); let w = v.w - v[n];
+  flow(&y, 3, n, GMIN * w); slope(&y, 3, n, 3, n, GMIN);
+  if (par(b, o, 37) > 0.5) {
+    let Is = par(b, o, 38); let nr = par(b, o, 39); let cj = par(b, o, 41); let vj = par(b, o, 42); let mj = par(b, o, 43);
+    if (mj == 0.0) { store(&y, 3, n, cj * w); swing(&y, 3, n, 3, n, cj); }
+    else { store(&y, 3, n, sp * diode_q(sp * w, Is, nr, 0.0, cj, vj, mj)); swing(&y, 3, n, 3, n, diode_c(sp * w, Is, nr, 0.0, cj, vj, mj)); }
   }
   return y;
 }

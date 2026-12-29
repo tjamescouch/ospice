@@ -19,6 +19,8 @@ const KIND_NAMES = {
   G: 'Voltage-controlled current source',
   F: 'Current-controlled current source',
   H: 'Current-controlled voltage source',
+  B: 'Expression source',
+  S: 'Switch',
   X: 'Subcircuit instance',
 };
 
@@ -51,7 +53,7 @@ function escHtml(s) {
   return String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
 }
 
-function drawTwoTermSymbol(g, kind, isZener, isCoupled, waveKind) {
+function drawTwoTermSymbol(g, kind, isZener, isCoupled, waveKind, fourPins = false) {
   // Hit rect so hovering anywhere on the component body triggers instant inspection & probing
   g.appendChild(elSvg('rect', {x: -30, y: -14, width: 60, height: 28, fill: 'transparent'}));
   if (kind === 'R') {
@@ -87,6 +89,10 @@ function drawTwoTermSymbol(g, kind, isZener, isCoupled, waveKind) {
     } else {
       g.appendChild(elSvg('path', {d: 'M -7 -3 L -7 3 M -10 0 L -4 0 M 6 -3 L 6 3', fill: 'none', stroke: '#fff', 'stroke-width': '1.3'}));
     }
+  } else if (kind === 'S') {
+    g.appendChild(elSvg('path', {d: 'M -30 0 L -11 0 L 9 -9 M 11 0 L 30 0', fill: 'none', stroke: '#e5e5e5', 'stroke-width': '1.4'}));
+    for (const cx of [-11, 11]) g.appendChild(elSvg('circle', {cx, cy: 0, r: 2, fill: '#000', stroke: '#fff', 'stroke-width': '1.2'}));
+    if (fourPins) g.appendChild(elSvg('path', {d: 'M -10 20 L -10 13 M 10 20 L 10 13 M -13 13 L 13 13', fill: 'none', stroke: '#888', 'stroke-width': '1.1'}));
   } else {
     g.appendChild(elSvg('path', {d: 'M -30 0 L -13 0 M 13 0 L 30 0', fill: 'none', stroke: '#e5e5e5', 'stroke-width': '1.4'}));
     g.appendChild(elSvg('polygon', {points: '-13,0 0,-11 13,0 0,11', fill: '#070707', stroke: '#fff', 'stroke-width': '1.4'}));
@@ -599,7 +605,7 @@ export class Schematic {
         const amp = /opamp|amp|comp/i.test(el.model) && el.nodes.length === 3, H = (d - b) / 2;
         g.append(elSvg(amp ? 'polygon' : 'rect', {...(amp ? {points: `-26,${-H - 4} -26,${H + 4} 26,0`} : {x: -26, y: -H, width: 52, height: 2 * H}), fill: '#080808', stroke: '#fff', 'stroke-width': '1.4'}));
         for (const p of map.pins) if (p.el === el) { const s = p.i < Math.ceil(el.nodes.length / 2) ? -1 : 1; wires.append(elSvg('path', {...WIRE, d: `M ${p.x} ${p.y} L ${p.x - 14 * p.out[0]} ${p.y - 14 * p.out[1]}`, 'data-side': s, 'aria-hidden': 'true'})); }
-      } else drawTwoTermSymbol(g, el.kind, isZener, el.kind === 'L' && coupled.has(el.name), el.wave?.kind || (el.acMag ? 'sin' : 'dc'));
+      } else drawTwoTermSymbol(g, el.kind, isZener, el.kind === 'L' && coupled.has(el.name), el.wave?.kind || (el.acMag ? 'sin' : 'dc'), el.nodes.length > 2);
       parts.append(g);
       const value = 'RCLEGFH'.includes(el.kind) ? ` ${fmtShort(el.val) || '0'}` : 'VI'.includes(el.kind) && !el.wave ? ` ${fmtShort(el.val, el.kind === 'V' ? 'V' : 'A')}` : '', name = el.name.toUpperCase() + value;
       if (el.kind === 'X') label(at.x - 4, at.y + 3, name, 'middle', {fill: '#fff', stroke: 'none'});

@@ -35,7 +35,7 @@ import ospice
 
 ENGINES = {"python": [sys.executable, str(HERE / "run_python.py")], "browser": ["node", str(ROOT / "tests" / "run_deck.mjs")]}
 REL, FLOOR, TRAN_REL = 1e-6, 1e-9, 5e-3         # test_ngspice.py's limits
-SECONDS = 60
+SECONDS = 120     # ends a hang; a slow machine needs twice the time of a fast one for the same steps
 ANALYSES = ("op", "dc", "ac", "tran", "noise")
 # ok        every node voltage and source current is within the limits
 # wrong     the engine answered, and the answer is not ngspice's

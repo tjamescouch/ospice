@@ -11,7 +11,7 @@ const snap = v => GRID * Math.round(v / GRID);
 const LEFT = [-1, 0], RIGHT = [1, 0], UP = [0, -1], DOWN = [0, 1];
 export function shape(el) {
   const n = el.nodes.length;
-  if ('EG'.includes(el.kind)) return {pins: [[-30, 0], [30, 0], [-10, 20], [10, 20]], out: [LEFT, RIGHT, DOWN, DOWN], box: [-30, -10, 30, 20]};
+  if ('EG'.includes(el.kind) || (el.kind === 'S' && el.nodes.length > 2)) return {pins: [[-30, 0], [30, 0], [-10, 20], [10, 20]], out: [LEFT, RIGHT, DOWN, DOWN], box: [-30, -10, 30, 20]};
   if ('MQJ'.includes(el.kind)) {
     const bulk = n > 3 && el.nodes[3] !== el.nodes[2];                // drawn only when it is not tied to the source
     return {pins: [[10, -30], [-30, 0], [10, 30], ...(bulk ? [[30, 0]] : [])], out: [UP, LEFT, DOWN, RIGHT], box: [-30, -30, bulk ? 30 : 20, 30]};

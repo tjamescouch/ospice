@@ -16,7 +16,7 @@ import {kernel, layout, PARAMS, KINDS, STEP} from './mckernel.mjs';
 const LINEAR = 'RCLEFGHVIK', DEG = 180 / Math.PI, TRIALS = 4096, MAX_TRIALS = 65536;
 const DOUBLE_LIMIT = 256;                                 // most trials handed to the double-precision engine
 const FREQS = 32;                                         // frequencies per dispatch
-const TERMINAL_R = ['rc', 'rb', 're'];
+const TERMINAL_R = ['rc', 'rb', 're', 'rs', 'rd', 'rsh'];
 
 export function parseMc(line, val, parseTargets) {
   const m = line.match(/^\.mc\b\s*(.*?)(?:\s+targets?\s+(.*))?$/i), mc = {trials: TRIALS, seed: 1, parts: [], targets: m[2] ? parseTargets('.mc', m[2]) : []};
@@ -137,20 +137,20 @@ const at = (record, t) => record.reduce((a, s) => (Math.abs(s.t - t) < Math.abs(
 // A device's parameters, in the order that mckernel.mjs reads them.
 function deviceParams(ckt, el) {
   const out = new Float64Array(PARAMS[el.kind]);
-  if (el.kind === 'D') out.set(ckt.diodeParams(el.model));
+  if (el.kind === 'D') { const d = ckt.diodeParams(el); out.set([...d.junction, ...d.rest, d.charged ? 1 : 0]); }
   else if (el.kind === 'M') {
     const m = ckt.mosParams(el);
-    out.set([m.pol, m.ekv ? 1 : 0, m.cgs, m.cgd, ...m.cbd, m.charge ? 1 : 0]); out.set(m.channel, 8); out.set(m.charge ?? [], 16);
+    out.set([m.pol, m.ekv ? 1 : 0, m.cgs, m.cgd, m.cgb, 0, 0, m.charge ? 1 : 0]); out.set(m.channel, 8); out.set(m.charge ?? [], 16); out.set(m.bulk[0], 22); out.set(m.bulk[1], 29);
   } else if (el.kind === 'J') {
-    const [gs, gd] = ckt.jfetGate(el);
-    out.set([...ckt.jfetParams(el.model), gs[2], gs[3], gd[3], gs[4]]);
+    const {pol, channel, gate: [Is, ut, cgs, cgd, pb]} = ckt.jfetParams(el);
+    out.set([pol, ...channel, Is, cgs, cgd, pb, ut]);
   } else {
-    const m = ckt.bjtParams(el.model);
-    out.set([m.pol, m.be ? 1 : 0, m.bc ? 1 : 0, ...m.currents]); out.set(m.be ?? [], 16); out.set(m.bc ?? [], 27);
+    const m = ckt.bjtParams(el);
+    out.set([m.pol, m.be ? 1 : 0, m.bc ? 1 : 0, ...m.currents]); out.set(m.be ?? [], 16); out.set(m.bc ?? [], 30); out.set([m.lateral ? 1 : 0, m.substrate ? 1 : 0, ...(m.substrate ?? [])], 36);
   }
   return out;
 }
-const terminals = el => (el.kind === 'M' ? [1, 0, 2, 3] : [0, 1, 2]).map(k => el.nodes[k]).filter(n => n !== undefined);
+const terminals = el => (el.kind === 'M' ? [1, 0, 2, 3] : el.kind === 'Q' ? [0, 1, 2, 3] : [0, 1, 2]).map(k => el.nodes[k]).filter(n => n !== undefined);
 
 // Everything about the deck that does not depend on the trial, plus fill(m), which packs one trial.
 function compile(tr) {
@@ -217,8 +217,18 @@ function tables(c, plan, outs, trials, complex, steps = [{x: c.x0}]) {
   const [T, ti] = pack(ints, Int32Array), [K, kf] = pack(floats, Float32Array);
   for (let e = 0; e < c.devices.length; e++) ti[T.dev + 23 * e + 1] += K.par;
   const shape = {trials, dim: c.dim, nNodes: c.ckt.nNodes, nnz: c.nnz, nVar: c.varied.length, nSrc: c.src.length, nDev: c.devices.length, nIc: c.ic.length / 2, nOut: outs.length,
-    nL: plan.Li.length, nU: plan.Ui.length, T, K, V: c.V.at, complex, kinds: [...new Set(c.devices.map(d => d.kind))].join(''), gmin: 1e-12, ut: c.ut, maxIter: 40};
+    nL: plan.Li.length, nU: plan.Ui.length, T, K, V: c.V.at, complex, kinds: [...new Set(c.devices.map(d => d.kind))].join(''), gmin: 1e-12, maxIter: 40};
   return {ti, kf, ...kernel(shape)};
+}
+
+// What only the double-precision engine has: such decks run there, one trial after another.
+export function beyondGpu({ckt, targets}) {
+  for (const el of ckt.deck.elements) {
+    if (el.kind === 'B' || el.kind === 'S') return `${el.name} is ${el.kind === 'B' ? 'an expression source' : 'a switch'}`;
+    if (el.kind === 'Q' && ckt.bjtParams(el).outer) return `${el.name} has XCJC`;
+    if (el.kind === 'M' && !ckt.mosParams(el).ekv && ckt.mosParams(el).charge && targets.some(t => t.kind === 'tran' || t.kind.startsWith('ac_') || t.kind === 'ugf' || t.kind === 'pm')) return `${el.name} has Meyer's gate capacitances`;
+  }
+  return ckt.deck.tran?.uic ? '.tran starts with uic' : null;
 }
 
 export async function openGpu() {
@@ -263,7 +273,6 @@ class Gpu {
 // most: the largest batch, if less than what fits.
 export async function solveOnGpu(device, tr, onProgress = () => {}, most = Infinity) {
   const c = compile(tr), {ckt, dim} = c, {targets, count} = tr, uniq = l => [...new Set(l)], nodeOf = t => ckt.nodeIdx[t.node];
-  const Q = 1.602176634e-19, KB = 1.380649e-23; c.ut = (KB * 300.15) / Q;
   const got = targets.map(() => new Float64Array(count).fill(NaN)), failed = new Uint8Array(count);
   const timed = targets.filter(t => t.kind === 'tran'), swept = targets.filter(t => t.kind.startsWith('ac_') || t.kind === 'ugf' || t.kind === 'pm');
   const outs = uniq(targets.map(nodeOf)), nOut = outs.length;
@@ -400,7 +409,8 @@ async function crossings(sweep, j, M, [f0, f1]) {
 // a sample of the others, to show how far the two are apart. device null: the double-precision engine only.
 export async function monteCarlo(deck, device, {onProgress, sample = 8} = {}) {
   const tr = new Trials(deck), {targets, count} = tr, begun = performance.now();
-  const nominal = tr.measure(-1);
+  const nominal = tr.measure(-1), beyond = device ? beyondGpu(tr) : null;
+  if (beyond) device = null;
   let got, failed, info = {batch: 0, steps: 0};
   if (device) ({got, failed, ...info} = await solveOnGpu(device, tr, onProgress));
   else { got = targets.map(() => new Float64Array(count)); failed = new Uint8Array(count).fill(1); }
@@ -415,7 +425,7 @@ export async function monteCarlo(deck, device, {onProgress, sample = 8} = {}) {
   tr.set(-1);
   let pass = 0;
   for (let m = 0; m < count; m++) if (targets.every((t, i) => passes(t, got[i][m]))) pass++;
-  return {trials: count, pass, redone: again.length, unsolved: redo.length - again.length, compared: good.length, ...info, gpuMs: solved - begun, ms: performance.now() - begun,
+  return {trials: count, pass, redone: again.length, unsolved: redo.length - again.length, compared: good.length, beyond, ...info, gpuMs: solved - begun, ms: performance.now() - begun,
     parts: tr.parts.map(({label, nominal, values}) => ({label, nominal, values})),
     targets: targets.map((t, i) => ({...t, label: describe(t), nominal: nominal[i], got: got[i], apart: apart[i], pass: got[i].reduce((a, v) => a + passes(t, v), 0)}))};
 }
