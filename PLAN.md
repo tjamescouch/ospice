@@ -46,6 +46,7 @@ Level-1 Shichman–Hodges and constant/junction-only gate capacitances cannot ca
 ### 4. Differentiable Circuit Sizing (`argmin` over SPICE Netlists)
 Because `sel/devices.sel` and the MNA adjoint already exist, `ospice` can optimize circuits rather than merely simulate them.
 - **4.1** Extend `sel/cocontent.sel` and adjoint `.ac`/`.tran` sensitivities into an `.optimize` directive (e.g. `.optimize R1(100..100k) C1(1p..1u) target ac_db(v(out), 1k)=0 ac_db(v(out), 10k)<-20`) driven by L-BFGS-B in Python (`sel`) and in the browser worker.
+  - **Status**: built in both engines (`optimize.py`, `viewer/optimize.mjs`, a worker in the page). Targets are gain, phase, unity-gain frequency, phase margin, operating point and voltage at a time. The filter and the op-amp of the "done when" line are presets 11 and 12, tested in both engines; ngspice measures the sized op-amp's margin. Two departures: `sel/cocontent.sel` was not extended (Python calls the L-BFGS-B that SEL itself calls), and `tran` targets use finite differences, not an adjoint.
 - **4.2** Generalize `live.py` so arbitrary user SPICE decks (not only the three precompiled `viewer/live/` ensembles) emit custom WebGPU Monte Carlo WGSL shaders on demand or interpret a compact Batched-MNA WGSL kernel in the browser for instant 4,096-trial yield histograms on any netlist.
 - **Done when**: `.optimize` synthesizes a 4th-order Sallen–Key / Chebyshev filter and a CMOS op-amp compensation network to meet gain/phase-margin targets automatically, verified by tests.
 
