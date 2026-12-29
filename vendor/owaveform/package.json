@@ -1,0 +1,14 @@
+{
+  "name": "ospice-owaveform-bundle",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild entry.mjs --bundle --format=esm --platform=neutral --minify --banner:js=\"/* owaveform 0.2.0, MIT, Copyright (c) 2026 James Couch. Bundled by vendor/owaveform: do not edit. */\" --outfile=../../viewer/owaveform.mjs"
+  },
+  "devDependencies": {
+    "@owaveform/grammar": "0.2.0",
+    "@owaveform/kernel": "0.2.0",
+    "@owaveform/synth": "0.2.0",
+    "esbuild": "0.28.2"
+  }
+}

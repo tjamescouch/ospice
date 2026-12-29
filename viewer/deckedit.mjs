@@ -10,9 +10,13 @@ export function spiceNumber(v) {
   return Number((v / scale).toPrecision(6)) + suffix;
 }
 
+// A Verilog block is not netlist: spaces in its place, so that positions still hold.
+const blankVerilog = text => text.replace(/^[ \t]*\.verilog[ \t]*\r?\n[\s\S]*?^[ \t]*\.endverilog[ \t]*$/gim, s => s.replace(/[^\n]/g, ' '));
+
 // Every top-level element: its name, its tokens as {at, end, text} and the stretch of text it covers,
 // continuation lines included.
 function elements(text) {
+  text = blankVerilog(text);
   const out = [];
   let at = 0, first = true, depth = 0, open = null;
   for (const raw of text.split('\n')) {
@@ -75,6 +79,7 @@ function freshNet(text) { const used = netsOf(text); let k = 1; while (used.has(
 
 // Every directive's text outside comments, as {at, text}.
 function directives(text) {
+  text = blankVerilog(text);
   const out = [];
   let at = 0, inside = false;
   for (const raw of text.split('\n')) {
@@ -110,7 +115,10 @@ export function connect(text, a, b) {
   if (a === b) return text;
   if (b === '0' || (a !== '0' && /^n\d+$/.test(a) && !/^n\d+$/.test(b))) [a, b] = [b, a];
   const edits = elements(text).flatMap(nodeTokens).filter(t => net(t.text) === b).map(t => [t.at, t.end, a]);
-  for (const d of directives(text)) for (const m of d.text.matchAll(/(\bv\s*\(\s*)([^\s(),]+)(?=\s*\))/gi)) if (net(m[2]) === b) edits.push([d.at + m.index + m[1].length, d.at + m.index + m[0].length, a]);
+  for (const d of directives(text)) for (const v of d.text.matchAll(/\bv\s*\(([^()]*)\)/gi)) {
+    const inside = d.at + v.index + v[0].indexOf('(') + 1;
+    for (const m of v[1].matchAll(/[^\s,]+/g)) if (net(m[0]) === b) edits.push([inside + m.index, inside + m.index + m[0].length, a]);
+  }
   return apply(text, edits);
 }
 
