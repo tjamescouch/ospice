@@ -276,7 +276,7 @@
   "browser": "ok"
  },
  "python-ngspice/vdubmult": {
-  "python": "timeout",
+  "python": "ok",
   "browser": "ok"
  },
  "python-ngspice/vdubtry": {
