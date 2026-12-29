@@ -67,6 +67,7 @@ footer{display:flex;align-items:center;justify-content:space-between;padding:0 1
       <option value="jfet_amp">10 · JFET Common-Source Preamp (.tran)</option>
       <option value="cheby_opt">11 · 4th-Order Chebyshev Filter, Sized (.optimize)</option>
       <option value="opamp_opt">12 · CMOS Op-Amp Compensation, Sized (.optimize)</option>
+      <option value="opamp_mc">13 · CMOS Op-Amp Yield, 4,096 Trials (.mc)</option>
     </select>
     <button id="runBtn" class="primary" title="Simulate deck (Cmd/Ctrl + Enter)">RUN</button>
     <button id="fitBtn" title="Reset zoom &amp; cursors">FIT</button>
@@ -79,7 +80,7 @@ footer{display:flex;align-items:center;justify-content:space-between;padding:0 1
     <section id="left">
       <div id="editor-wrap">
         <div class="pane-bar">
-          <span>NETLIST (.OP .DC .AC .TRAN .NOISE .SENS .OPTIMIZE)</span>
+          <span>NETLIST (.OP .DC .AC .TRAN .NOISE .SENS .OPTIMIZE .MC)</span>
           <span>⌘↵ RUN</span>
         </div>
         <textarea id="deck" spellcheck="false" aria-label="SPICE netlist"></textarea>
@@ -105,8 +106,9 @@ footer{display:flex;align-items:center;justify-content:space-between;padding:0 1
         <button class="vtab" data-view="fft">FFT SPECTRUM</button>
         <button class="vtab" data-view="xy">X–Y PHASE</button>
         <button class="vtab" data-view="sens">NOISE &amp; SENS</button>
-        <button class="vtab" data-view="mc">WEBGPU 2048x (.sel)</button>
+        <button class="vtab" data-view="mc">MONTE CARLO</button>
         <select id="mcPreset" style="display:none;margin-left:6px" aria-label="WebGPU ensemble preset">
+          <option value="">this deck (.mc)</option>
           <option value="rectifier-mc">rectifier-mc (14% tol)</option>
           <option value="resonator-mc">resonator-mc (18% high-Q)</option>
           <option value="clipper-mc">clipper-mc (16% overdrive)</option>
@@ -156,6 +158,31 @@ E2 out 0 d out 1e6
 + ac_db(v(out), 900)=0.940304 ac_db(v(out), 1k)=0
 + ac_db(v(out), 1.5k)=-20.58337 ac_db(v(out), 3k)=-48.355313
 .ac dec 40 10 100k
+.end`,
+  opamp_mc: `* Two-stage CMOS op-amp: how many copies keep 60 degrees of phase margin?
+Vdd vdd 0 5
+Vcm inp 0 DC 2.5 AC 1
+* Feedback at dc only, so .ac sees the open loop
+Lfb out inn 1e6
+Cfb inn 0 1
+Ib vdd nb 20u
+M8 nb nb 0 0 nch W=10u L=1u
+M5 t nb 0 0 nch W=20u L=1u
+M1 x inn t 0 nch W=40u L=1u
+M2 y inp t 0 nch W=40u L=1u
+M3 x x vdd vdd pch W=20u L=1u
+M4 y x vdd vdd pch W=20u L=1u
+M6 out y vdd vdd pch W=100u L=1u
+M7 out nb 0 0 nch W=50u L=1u
+Rz y z 3k
+Cc z out 1.6p
+CL out 0 5p
+.model nch NMOS(VTO=0.7 KP=120u LAMBDA=0.02 CGSO=1.2n CGDO=0.3n)
+.model pch PMOS(VTO=-0.8 KP=40u LAMBDA=0.03 CGSO=1.2n CGDO=0.3n)
+* Mismatch on each transistor, process spread on each model, 15 % capacitors and resistor
+.mc 4096 M*.VTO(3m gauss) nch.KP(10%) pch.KP(10%) C*(15%) Rz(15%) Ib(10%)
++ target pm(v(out))>60 ugf(v(out))>9meg dc(v(out))
+.ac dec 40 10 1g
 .end`,
   opamp_opt: `* Two-stage CMOS op-amp: size the compensation for 65 degrees at 10 MHz
 Vdd vdd 0 5
@@ -362,6 +389,7 @@ let cursorA = null, cursorB = null; // normalized [0, 1] x fraction
 let zoomRange = [0, 1];             // normalized [0, 1] window on x-axis
 let dragPan = null;
 let mcAnim = 0;
+let mcWorker = null, mcResult = null, mcAgain = false; // the deck's own Monte Carlo, and whether RUN repeats it
 
 function fmtEng(v, unit = '') {
   if (!Number.isFinite(v)) return 'NaN';
@@ -421,6 +449,10 @@ function activeTraceList(p) {
 
 function renderSignalChips() {
   signalsEl.innerHTML = '';
+  if (viewMode === 'mc' && !mcPresetEl.value) {
+    signalsEl.innerHTML = '<span style="color:#aaa">.mc 4096 R*(5%) M1.VTO(5m gauss) target pm(v(out))&gt;60 · white = within the limit, grey = outside, dashed = the limit</span>';
+    return;
+  }
   if (viewMode === 'mc') {
     signalsEl.innerHTML = '<span style="color:#aaa">WebGPU WGSL compiled by sel2metal from sel/devices.sel + sel/ensemble.sel · 2,048 parallel nonlinear circuits · white = v2(t) output density, grey = v1(t) tank</span>';
     return;
@@ -808,6 +840,7 @@ let sizing = null;                 // the worker, while a .optimize is running
 
 function runDeck() {
   sizing?.terminate(); sizing = null;
+  mcAgain = viewMode === 'mc' && !mcPresetEl.value;
   if (viewMode === 'mc') setViewMode('wave', false);
   const text = deckEl.value;
   tabOpt.style.display = 'none';
@@ -862,7 +895,7 @@ function show(deck) {
     refreshSchematic();
     updateMeasurements();
     ledgerEl.innerHTML = `sel/devices.sel · max |KCL|: <b>${(p.worstKcl ?? 0).toExponential(2)} A</b> · ${ms.toFixed(1)} ms`;
-    drawCurrentView();
+    if (mcAgain) setViewMode('mc'); else drawCurrentView();
     return true;
   } catch (err) {
     ledgerEl.innerHTML = `<b style="color:#fff">ERROR:</b> ${err.message}`;
@@ -873,12 +906,74 @@ function show(deck) {
 // ---- WebGPU 2,048-circuit Monte Carlo Phosphor Cloud ------------------------------------------------------------
 function stopMC() {
   if (mcAnim) { cancelAnimationFrame(mcAnim); mcAnim = 0; }
+  if (mcWorker) { mcWorker.terminate(); mcWorker = null; }
+}
+
+// One histogram for each target of the deck's .mc line.
+function startDeckMC() {
+  const text = deckEl.value;
+  mcResult = null;
+  blankPlot();
+  readoutEl.textContent = 'drawing trials…';
+  mcWorker = new Worker('./worker.mjs', {type: 'module'});
+  mcWorker.onmessage = ({data}) => {
+    if (data.progress !== undefined) { readoutEl.textContent = `solving… ${Math.round(100 * data.progress)} %`; return; }
+    mcWorker.terminate(); mcWorker = null;
+    if (data.error) { readoutEl.textContent = data.error; return; }
+    mcResult = data.mc;
+    drawHistograms();
+  };
+  mcWorker.onerror = e => { readoutEl.textContent = e.message; };
+  mcWorker.postMessage({text, mc: true});
+}
+function blankPlot() {
+  const size = resizeCanvas();
+  ctx2d.fillStyle = '#000'; ctx2d.fillRect(0, 0, size.w, size.h);
+  return size;
+}
+const UNITS = {dc: 'V', tran: 'V', ugf: 'Hz', ac_db: ' dB', ac_phase: '°', pm: '°'};
+function drawHistograms() {
+  const r = mcResult, {w, h, dpr} = blankPlot(), left = 60 * dpr, right = 22 * dpr, foot = 30 * dpr, head = 26 * dpr, top = 92 * dpr;
+  const show = (t, v) => 'dc tran ugf'.includes(t.kind) ? fmtEng(v, UNITS[t.kind]) : v.toFixed(2) + UNITS[t.kind];
+  const ph = (h - top) / r.targets.length;
+  ctx2d.font = `${11 * dpr}px ui-monospace,SFMono-Regular,Menlo,monospace`;
+  r.targets.forEach((t, i) => {
+    const vals = Array.from(t.got).filter(Number.isFinite).sort((a, b) => a - b), y0 = top + i * ph + head, y1 = top + (i + 1) * ph - foot;
+    const missing = t.got.length - vals.length, mean = vals.reduce((a, b) => a + b, 0) / vals.length, sd = Math.sqrt(vals.reduce((a, b) => a + (b - mean) ** 2, 0) / Math.max(1, vals.length - 1));
+    ctx2d.textAlign = 'left'; ctx2d.fillStyle = '#fff';
+    ctx2d.fillText(`${t.label}${t.op ? `   ${(100 * t.pass / r.trials).toFixed(1)} % pass` : ''}`, left, y0 - 9 * dpr);
+    ctx2d.textAlign = 'right'; ctx2d.fillStyle = '#aaa';
+    ctx2d.fillText(vals.length ? `mean ${show(t, mean)}  sd ${show(t, sd)}${missing ? `  no value ${missing}` : ''}` : 'no value in any trial', w - right, y0 - 9 * dpr);
+    if (!vals.length) return;
+    let lo = vals[0], hi = vals[vals.length - 1];
+    if (t.op) { lo = Math.min(lo, t.want); hi = Math.max(hi, t.want); }
+    const pad = 0.03 * (hi - lo) || 1e-9 + 1e-6 * Math.abs(hi); lo -= pad; hi += pad;
+    const bins = Math.max(10, Math.min(80, Math.round(Math.sqrt(vals.length)))), n = [new Array(bins).fill(0), new Array(bins).fill(0)];
+    for (const v of vals) n[!t.op || (t.op === '<' ? v <= t.want : v >= t.want) ? 0 : 1][Math.min(bins - 1, Math.floor((v - lo) / (hi - lo) * bins))]++;
+    const most = Math.max(...n[0].map((a, k) => a + n[1][k])), bw = (w - left - right) / bins, x = v => left + (v - lo) / (hi - lo) * (w - left - right);
+    for (let k = 0; k < bins; k++) {
+      const a = n[0][k] / most * (y1 - y0), b = n[1][k] / most * (y1 - y0);
+      ctx2d.fillStyle = '#e5e5e5'; ctx2d.fillRect(left + k * bw, y1 - a, bw - dpr, a);
+      ctx2d.fillStyle = '#666'; ctx2d.fillRect(left + k * bw, y1 - a - b, bw - dpr, b);
+    }
+    ctx2d.strokeStyle = '#444'; ctx2d.lineWidth = dpr; ctx2d.beginPath(); ctx2d.moveTo(left, y1); ctx2d.lineTo(w - right, y1); ctx2d.stroke();
+    if (t.op) { ctx2d.strokeStyle = '#fff'; ctx2d.setLineDash([4 * dpr, 4 * dpr]); ctx2d.beginPath(); ctx2d.moveTo(x(t.want), y0); ctx2d.lineTo(x(t.want), y1); ctx2d.stroke(); ctx2d.setLineDash([]); }
+    ctx2d.fillStyle = '#aaa';
+    for (let k = 0; k <= 4; k++) { ctx2d.textAlign = k === 0 ? 'left' : k === 4 ? 'right' : 'center'; ctx2d.fillText(show(t, lo + (hi - lo) * k / 4), left + k / 4 * (w - left - right), y1 + 15 * dpr); }
+    ctx2d.save(); ctx2d.textAlign = 'right'; ctx2d.fillText(String(most), left - 6 * dpr, y0 + 8 * dpr); ctx2d.restore();
+  });
+  const limited = r.targets.some(t => t.op), apart = r.targets.map(t => show(t, t.apart).trim()).join(', ');
+  readoutEl.textContent = `${limited ? `yield ${(100 * r.pass / r.trials).toFixed(2)} % (${r.pass} of ${r.trials})` : `${r.trials} trials, no limits set`} in ${(r.ms / 1000).toFixed(2)} s`
+    + `\n${r.batch ? `WebGPU, 32-bit; ${r.compared} trials checked in double precision differ by up to ${apart}` : `no WebGPU here: double precision, ${r.trials} of ${r.asked} trials`}`
+    + (r.redone ? `\n${r.redone} trials redone in double precision` : '') + (r.unsolved ? `\n${r.unsolved} trials not solved, counted as failures` : '')
+    + (r.given ? '' : '\nno .mc line: every R, C and L within 5 %');
 }
 
 async function startMC() {
   stopMC();
   renderSignalChips();
   measPill.textContent = '';
+  if (!mcPresetEl.value) { startDeckMC(); return; }
   const device = await openDevice().catch(() => null);
   if (!device) {
     const {w, h} = resizeCanvas();
@@ -1031,7 +1126,7 @@ canvas.addEventListener('wheel', e => {
   zoomRange = [n0, n0 + span];
   drawCurrentView();
 }, {passive: false});
-window.addEventListener('resize', drawCurrentView);
+window.addEventListener('resize', () => { if (viewMode === 'mc' && mcResult && !mcPresetEl.value) drawHistograms(); else drawCurrentView(); });
 
 const hashDeck = location.hash.startsWith('#deck=') ? decodeURIComponent(location.hash.slice(6)) : null;
 deckEl.value = hashDeck || PRESETS.bridge_zener;

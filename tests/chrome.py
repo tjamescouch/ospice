@@ -1,0 +1,66 @@
+"""Runs tests/gpu.html in a headless Chrome and returns what it posts back."""
+from __future__ import annotations
+
+import http.server
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import threading
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+MAC = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+
+
+def find() -> str | None:
+    named = [shutil.which(n) for n in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome")]
+    return os.environ.get("CHROME") or next((n for n in named if n), None) or (MAC if os.path.exists(MAC) else None)
+
+
+def run(jobs: dict, timeout: float = 240) -> dict:
+    done, answer = threading.Event(), {}
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, ".mjs": "text/javascript"}
+
+        def __init__(self, *a):
+            super().__init__(*a, directory=str(ROOT))
+
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            if self.path != "/jobs":
+                return super().do_GET()
+            body = json.dumps(jobs).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            answer.update(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(204)
+            self.end_headers()
+            done.set()
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    # Without a GPU, as in CI, Chrome's software Vulkan does the work.
+    flags = ["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-background-timer-throttling", "--enable-unsafe-webgpu"]
+    if os.environ.get("OSPICE_SOFTWARE_GPU"):
+        flags += ["--no-sandbox", "--use-webgpu-adapter=swiftshader", "--enable-features=Vulkan"]
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
+        chrome = subprocess.Popen([find(), *flags, f"--user-data-dir={home}", f"http://127.0.0.1:{server.server_port}/tests/gpu.html"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            if not done.wait(timeout):
+                raise TimeoutError("Chrome did not answer")
+        finally:
+            chrome.terminate()
+            chrome.wait(20)
+            server.shutdown()
+    if "error" in answer:
+        raise RuntimeError(answer["error"])
+    return answer

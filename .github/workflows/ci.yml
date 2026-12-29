@@ -20,4 +20,6 @@ jobs:
       - run: ngspice --version
       - run: pip install -r requirements.txt
       - run: pytest -n auto -ra
+        env:
+          OSPICE_SOFTWARE_GPU: 1    # the runner has Chrome but no GPU
       - run: node tests/bench_mesh.mjs
