@@ -25,7 +25,7 @@ brew install ngspice                                    # or apt-get install ngs
 
 ## Capabilities
 
-- **Devices**: `R`, `C`, `L`, `K` (coupled inductors / transformers), `V` & `I` (`DC`, `AC`, `SIN`, `PULSE`, `PWL`), `E` / `G` / `F` / `H` controlled sources, `D` (Shockley + reverse Zener breakdown `BV`/`IBV` + `CJO`/`VJ`/`M`/`TT`), `M` (`NMOS`/`PMOS` Level-1 with body effect `GAMMA`/`PHI`, or the EKV-style `LEVEL=44` below, + `CGS`/`CGD`/`CBD` with `PB`/`MJ`), `J` (`NJF`/`PJF` JFET), `Q` (`NPN`/`PNP` Ebers–Moll + Early effect `VAF` + `CJE`/`VJE`/`MJE`/`CJC`/`VJC`/`MJC`/`TF`/`TR`), `.subckt` / `.ends` + `X` hierarchy, `.param`, and `.ic` initial conditions.
+- **Devices**: `R`, `C`, `L`, `K` (coupled inductors / transformers), `V` & `I` (`DC`, `AC`, `SIN`, `PULSE`, `PWL`), `E` / `G` / `F` / `H` controlled sources, `D` (Shockley + reverse Zener breakdown `BV`/`IBV` + `CJO`/`VJ`/`M`/`TT`), `M` (`NMOS`/`PMOS` Level-1 with body effect `GAMMA`/`PHI`, or the EKV-style `LEVEL=44` below, + `CGS`/`CGD`/`CBD` with `PB`/`MJ`), `J` (`NJF`/`PJF` JFET), `Q` (`NPN`/`PNP` Gummel–Poon: `IS`/`BF`/`BR`/`NF`/`NR`, Early `VAF`/`VAR`, high-level injection `IKF`/`IKR`, leakage `ISE`/`NE`/`ISC`/`NC`, terminal resistances `RB`/`RC`/`RE`, `CJE`/`VJE`/`MJE`/`CJC`/`VJC`/`MJC`/`TF`/`TR`; not `RBM`/`IRB`, `XTF`/`VTF`/`ITF`, `XCJC` or a substrate), `.subckt` / `.ends` + `X` hierarchy, `.param`, and `.ic` initial conditions.
 - **Analyses**: `.op` (with per-device power and small-signal `gm`/`gds` table), `.dc` (1D transfer curves and 2D nested transistor curve-tracer families), `.ac` (Bode magnitude, phase, `-3 dB` bandwidth, unity-gain frequency, and phase margin), `.tran` (trapezoidal + `pnjlim`, step set by local truncation error, KCL residual checked at every step; `.option step=fixed` turns the control off, `.option method=gear` selects Gear-2 for stiff switching circuits), `.noise` (adjoint Johnson thermal + shot noise spectral density and integrated $\text{V}_{\text{rms}}$, checked against $kT/C$), and `.sens` (exact adjoint normalized sensitivities $p\,\partial V/\partial p$).
 - **Workbench**: live auto-layout IEEE SVG schematic with click-to-probe node pills, dual measurement cursors (`A` & `B`, $\Delta t$, $1/\Delta t$, $\Delta V$), wheel zoom & pan, Cooley–Tukey FFT harmonic spectrum & THD%, X–Y Lissajous phase portraits, `#deck=` share links, CSV export, and a 2,048-circuit WebGPU `.sel` Monte Carlo phosphor density cloud.
 
@@ -44,7 +44,7 @@ It follows the EKV formulation but is not EKV 2.6 or 3.0, so model cards for tho
 
 | File | What it is |
 | --- | --- |
-| `sel/devices.sel` | Shockley/Zener diode, Level-1 and EKV-style MOSFETs, JFET, and Ebers–Moll BJT equations + symbolic Jacobians |
+| `sel/devices.sel` | Shockley/Zener diode, Level-1 and EKV-style MOSFETs, JFET, and Gummel–Poon BJT equations + symbolic Jacobians |
 | `sel/cocontent.sel` | Millar's co-content variational principle: DC `.op` as `@[v: [N]] cocontent(v)` |
 | `sel/ensemble.sel` | 2,048-circuit nonlinear transient dynamics + KCL current-balance ledger |
 | `sel/live.sel` | WebGPU step and KCL ledger targets compiled by `sel2metal` |
@@ -72,6 +72,7 @@ through `.dc`, `.ac`, `.tran` and `.noise`; every deck also solves `.op`.
 Both simulators are set to the same `kT/q`: ngspice uses the 2014 CODATA constants, ospice the
 2018 ones. ngspice's tolerances are tightened so its own error is small.
 
-`tests/test_mosfet.py` holds the Level-1 body effect to the same limits. Nothing here covers `CBS` or
+`tests/test_mosfet.py` and `tests/test_gummel_poon.py` hold the Level-1 body effect and the full BJT
+model to the same limits. Nothing here covers `CBS` or
 bulk junction current (ospice has neither), the `LEVEL=44` equations (ngspice has no such model), `PULSE` with zero rise or fall time, `.ic`, `.subckt`, `.sens`, temperatures other
 than 27 C, or circuits that oscillate on their own. The WebGPU ensemble is checked separately.
