@@ -653,9 +653,7 @@ class MNACircuit:
             state_now[f"q:{key}"] = q_now
             if tran_ctx is not None:
                 ag0 = tran_ctx["ag0"]
-                q_prev = tran_ctx["prev"].get(f"q:{key}", q_now)
-                ic_prev = tran_ctx["prev"].get(f"i:{key}", 0.0)
-                ic_now = ag0 * (q_now - q_prev) - (ic_prev if tran_ctx["method"] == "trap" else 0.0)
+                ic_now = ag0 * q_now + tran_ctx["hist"][f"q:{key}"]
                 state_now[f"i:{key}"] = ic_now
                 add_i(n1, n2, ic_now)
                 self._stamp_g(J, n1, n2, ag0 * cval)
@@ -668,8 +666,7 @@ class MNACircuit:
             state_now[f"i:{key}"] = 0.0
             if tran_ctx is not None:
                 ag0 = tran_ctx["ag0"]
-                i_prev = tran_ctx["prev"].get(f"i:{key}", 0.0)
-                i_now = ag0 * (q_now - tran_ctx["prev"].get(f"q:{key}", q_now)) - (i_prev if tran_ctx["method"] == "trap" else 0.0)
+                i_now = ag0 * q_now + tran_ctx["hist"][f"q:{key}"]
                 state_now[f"i:{key}"] = i_now
                 add_i(n1, n2, i_now)
                 for c1, c2, cap in caps:
@@ -773,10 +770,7 @@ class MNACircuit:
                     f[i2] -= il; J[i2, bi] -= 1.0; J[bi, i2] -= 1.0
                 if tran_ctx is not None:
                     ag0 = tran_ctx["ag0"]
-                    phi_prev = tran_ctx["prev"].get(f"phi:{el.name}", flux_now)
-                    vl_prev = tran_ctx["prev"].get(f"v:{el.name}", 0.0)
-                    vl_model = ag0 * (flux_now - phi_prev) - (vl_prev if tran_ctx["method"] == "trap" else 0.0)
-                    f[bi] += dv - vl_model
+                    f[bi] += dv - (ag0 * flux_now + tran_ctx["hist"][f"phi:{el.name}"])
                     J[bi, bi] -= ag0 * el.val
                 else:
                     f[bi] += dv
@@ -1204,15 +1198,18 @@ class MNACircuit:
     def run_tran(self, tstep: float, tstop: float) -> dict[str, Any]:
         """Transient with the step set by local truncation error; samples land on multiples of tstep.
 
-        Between source corners the rule is trapezoidal, entered by one Backward-Euler step because
-        currents jump at a corner. The error of a step is Milne's: the corrector's charge (or flux)
-        minus what the previous three points predict, scaled to the trapezoidal error h^3/12 times q's third derivative.
+        Between source corners the rule is trapezoidal, or Gear-2 (variable-step BDF2, which damps
+        what the trapezoidal rule lets ring) under `.option method=gear`. Either is entered by one
+        Backward-Euler step because currents jump at a corner. The error of a step is Milne's: the
+        corrector's charge (or flux) minus what the previous three points predict, scaled to the
+        rule's own truncation error.
         `.option step=fixed` turns the control off and never steps past an output.
         """
         n = max(1, math.ceil(tstop / tstep - 1e-9))
         dt = tstop / n
         tiny, h_min = 1e-9 * dt, 1e-6 * dt
         fixed = self.deck.options.get("step") == "fixed"
+        gear = self.deck.options.get("method", "trap") == "gear"
         h_max = dt if fixed else max(dt, tstop / 50.0)
 
         x, state, worst, _ = self.solve_nr(t=0.0, apply_ic=bool(self.deck.ic))
@@ -1220,6 +1217,7 @@ class MNACircuit:
         out[0] = x
         q_keys = [k for k in state if k.startswith(("q:", "phi:"))]
         charges = lambda st: np.array([st[k] for k in q_keys])
+        rates = lambda st: np.array([st["v:" + k[4:] if k.startswith("phi:") else "i:" + k[2:]] for k in q_keys])     # dq/dt, dphi/dt
         q_max = np.maximum(Q_FLOOR, np.abs(charges(state)))
         x_max = np.maximum(np.where(np.arange(self.dim) < self.n_nodes, 1e-6, 1e-9), np.abs(x))
         marks = sorted({c for el in self.deck.elements if el.wave for c in el.wave.corners(tstop) if tiny < c < tstop - tiny})
@@ -1239,7 +1237,18 @@ class MNACircuit:
                 h_now = left if h >= left - tiny else h if fixed or h <= left / 2.0 else left / 2.0
                 t_new = end if h_now == left else t + h_now
                 first = len(qs) == 1
-                ctx = dict(method="be" if first else "trap", ag0=(1.0 if first else 2.0) / h_now, prev=state)
+                # Every rule reads dq/dt = ag0 * q + hist.
+                if first:
+                    ag0 = 1.0 / h_now
+                    hist = -ag0 * qs[-1][1]
+                elif gear:
+                    h_prev = qs[-1][0] - qs[-2][0]
+                    ag0 = (2.0 * h_now + h_prev) / (h_now * (h_now + h_prev))
+                    hist = h_now / (h_prev * (h_now + h_prev)) * qs[-2][1] - (h_now + h_prev) / (h_now * h_prev) * qs[-1][1]
+                else:
+                    ag0 = 2.0 / h_now
+                    hist = -ag0 * qs[-1][1] - rates(state)
+                ctx = dict(ag0=ag0, hist=dict(zip(q_keys, hist.tolist())))
                 try:
                     x_new, st_new, kcl, _ = self.solve_nr(x_init=x, t=t_new, tran_ctx=ctx)
                 except Drift:
@@ -1253,7 +1262,12 @@ class MNACircuit:
                 err_q = err_x = 0.0
                 if not fixed and len(qs) >= 2 and q_keys:
                     ts = [p[0] for p in qs] + [t_new]
-                    c = (ts[1] - ts[0]) ** 2 if len(qs) == 2 else h_now ** 3 / 2.0
+                    if len(qs) == 2:
+                        c = (ts[1] - ts[0]) ** 2
+                    elif gear:
+                        c = (h_now * (h_now + h_prev)) ** 2 / (2.0 * h_now + h_prev)
+                    else:
+                        c = h_now ** 3 / 2.0
                     d = divided_differences(ts, [p[1] for p in qs] + [q_new])[-1]
                     err_q = float(np.max(c * np.abs(d) / (TRAN_RELTOL * np.maximum(q_max, np.abs(q_new)))))
                 if not fixed and len(xs) == 3:
