@@ -5,23 +5,29 @@ import {circuit} from './spice.mjs';
 const STARTS = 8, DIFF = 1e-5, DIFF_TRAN = 1e-4, MARGIN = 0.05;
 const PARTS = 'RCLEFGHVI', TARGETS = ['ac_db', 'ac_phase', 'ugf', 'pm', 'dc', 'tran'], DEG = 180 / Math.PI;
 
+// "pm(v(out))=60 ac_db(v(out), 1k)>-3" as a list. An empty op means no limit, which only .mc allows.
+export function parseTargets(card, text, val, norm) {
+  const re = /(\w+)\(\s*v\(\s*([^()\s]+)\s*\)\s*(?:,\s*([^()]+?)\s*)?\)(?:\s*([<>]=?|=)\s*([^\s,()]+))?/g;
+  const rest = text.replace(re, '').replace(/^[\s,]+|[\s,]+$/g, '');
+  if (rest) throw new Error(`${card} cannot read '${rest}'`);
+  const targets = [...text.matchAll(re)].map(k => ({kind: k[1].toLowerCase(), node: norm(k[2]), at: k[3] ? val(k[3]) : null, op: k[4]?.[0] ?? '', want: k[5] ? val(k[5]) : null}));
+  for (const t of targets) {
+    if (!TARGETS.includes(t.kind)) throw new Error(`${card} has no target '${t.kind}'; it knows ${TARGETS.join(', ')}`);
+    if ((t.at === null) !== ['ugf', 'pm', 'dc'].includes(t.kind)) throw new Error(`${card} ${t.kind}: ${t.at === null ? 'needs a frequency or time' : 'takes only a node'}`);
+    if (t.kind === 'ugf' && t.op && !(t.want > 0)) throw new Error(`${card} ugf: needs a positive frequency`);
+  }
+  return targets;
+}
+
 export function parseOptimize(line, val, norm) {
   const m = line.match(/^\.optimi[sz]e\s+(.*?)\s+targets?\s+(.*)$/i);
   if (!m) throw new Error('.optimize needs parts and targets: .optimize R1(100..100k) target ac_db(v(out), 1k)=0');
   const partRe = /([A-Za-z][\w.#]*)\(\s*([^().]*(?:\.[^().]+)?)\s*\.\.\s*([^()]+?)\s*\)/g;
-  const targetRe = /(\w+)\(\s*v\(\s*([^()\s]+)\s*\)\s*(?:,\s*([^()]+?)\s*)?\)\s*([<>]?=?)\s*([^\s,()]+)/g;
-  for (const [text, re] of [[m[1], partRe], [m[2], targetRe]]) {
-    const rest = text.replace(re, '').replace(/^[\s,]+|[\s,]+$/g, '');
-    if (rest) throw new Error(`.optimize cannot read '${rest}'`);
-  }
-  const parts = [...m[1].matchAll(partRe)].map(k => ({name: k[1].toLowerCase(), lo: val(k[2]), hi: val(k[3])}));
-  const targets = [...m[2].matchAll(targetRe)].map(k => ({kind: k[1].toLowerCase(), node: norm(k[2]), at: k[3] ? val(k[3]) : null, op: k[4][0], want: val(k[5])}));
+  const rest = m[1].replace(partRe, '').replace(/^[\s,]+|[\s,]+$/g, '');
+  if (rest) throw new Error(`.optimize cannot read '${rest}'`);
+  const parts = [...m[1].matchAll(partRe)].map(k => ({name: k[1].toLowerCase(), lo: val(k[2]), hi: val(k[3])})), targets = parseTargets('.optimize', m[2], val, norm);
   for (const p of parts) if (!(p.lo < p.hi)) throw new Error(`.optimize ${p.name}: the range ${p.lo}..${p.hi} is empty`);
-  for (const t of targets) {
-    if (!TARGETS.includes(t.kind)) throw new Error(`.optimize has no target '${t.kind}'; it knows ${TARGETS.join(', ')}`);
-    if ((t.at === null) !== ['ugf', 'pm', 'dc'].includes(t.kind)) throw new Error(`.optimize ${t.kind}: ${t.at === null ? 'needs a frequency or time' : 'takes only a node'}`);
-    if (t.kind === 'ugf' && !(t.want > 0)) throw new Error('.optimize ugf: needs a positive frequency');
-  }
+  for (const t of targets) if (!t.op) throw new Error(`.optimize ${t.kind}(v(${t.node})): needs =, < or > and a value`);
   return {parts, targets};
 }
 
@@ -48,7 +54,7 @@ const isMet = (t, got) => { const [m] = miss(t, got); return t.op === '=' ? Math
 // The deck as a function of its parts. u is ln(value), or the fraction of the range if that reaches zero.
 export class Problem {
   constructor(deck) {
-    const {parts, targets} = deck.optimize;
+    const {parts, targets, card = '.optimize'} = deck.optimize;
     this.deck = deck = {...deck, elements: deck.elements.map(e => ({...e, ...(e.extra && {extra: {...e.extra}})}))};
     this.parts = parts; this.targets = targets; this.evals = 0;
     this.ckt = circuit(deck);
@@ -63,13 +69,13 @@ export class Problem {
     this.lo = parts.map((p, k) => this.log[k] ? Math.log(p.lo) : 0);
     this.hi = parts.map((p, k) => this.log[k] ? Math.log(p.hi) : 1);
     this.start = this.slots.map(([el, f], k) => this.toU(k, f === 'w' ? this.ckt.mosSize(el)[0] : f === 'l' ? this.ckt.mosSize(el)[1] : el[f]));
-    for (const t of targets) if (!(t.node in this.ckt.nodeIdx)) throw new Error(`.optimize: no node '${t.node}'`);
+    for (const t of targets) if (!(t.node in this.ckt.nodeIdx)) throw new Error(`${card}: no node '${t.node}'`);
     const ac = deck.analyses.find(a => a.kind === 'ac');
     this.span = ac ? [ac.args[2], ac.args[3]] : [1, 1e10];              // where ugf and pm look
     this.tran = deck.analyses.find(a => a.kind === 'tran')?.args;
     const timed = targets.filter(t => t.kind === 'tran');
     if (timed.length) {
-      if (!this.tran || timed.some(t => !(t.at >= 0 && t.at <= this.tran[1]))) throw new Error('.optimize tran: needs a .tran that covers the time');
+      if (!this.tran || timed.some(t => !(t.at >= 0 && t.at <= this.tran[1]))) throw new Error(`${card} tran: needs a .tran that covers the time`);
       this.fixed = circuit({...deck, options: {...deck.options, step: 'fixed'}});
     }
   }

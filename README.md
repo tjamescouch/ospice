@@ -27,7 +27,7 @@ brew install ngspice                                    # or apt-get install ngs
 
 - **Devices**: `R`, `C`, `L`, `K` (coupled inductors / transformers), `V` & `I` (`DC`, `AC`, `SIN`, `PULSE`, `PWL`), `E` / `G` / `F` / `H` controlled sources, `D` (Shockley + reverse Zener breakdown `BV`/`IBV` + `CJO`/`VJ`/`M`/`TT`), `M` (`NMOS`/`PMOS` Level-1 with body effect `GAMMA`/`PHI`, or the EKV-style `LEVEL=44` below, + `CGS`/`CGD`/`CBD` with `PB`/`MJ`), `J` (`NJF`/`PJF` JFET), `Q` (`NPN`/`PNP` Gummel–Poon: `IS`/`BF`/`BR`/`NF`/`NR`, Early `VAF`/`VAR`, high-level injection `IKF`/`IKR`, leakage `ISE`/`NE`/`ISC`/`NC`, terminal resistances `RB`/`RC`/`RE`, `CJE`/`VJE`/`MJE`/`CJC`/`VJC`/`MJC`/`TF`/`TR`; not `RBM`/`IRB`, `XTF`/`VTF`/`ITF`, `XCJC` or a substrate), `.subckt` / `.ends` + `X` hierarchy, `.param`, and `.ic` initial conditions.
 - **Analyses**: `.op` (with per-device power and small-signal `gm`/`gds` table), `.dc` (1D transfer curves and 2D nested transistor curve-tracer families), `.ac` (Bode magnitude, phase, `-3 dB` bandwidth, unity-gain frequency, and phase margin), `.tran` (trapezoidal + `pnjlim`, step set by local truncation error, KCL residual checked at every step; `.option step=fixed` turns the control off, `.option method=gear` selects Gear-2 for stiff switching circuits), `.noise` (adjoint Johnson thermal + shot noise spectral density and integrated $\text{V}_{\text{rms}}$, checked against $kT/C$), and `.sens` (exact adjoint normalized sensitivities $p\,\partial V/\partial p$).
-- **Workbench**: live auto-layout IEEE SVG schematic with click-to-probe node pills, dual measurement cursors (`A` & `B`, $\Delta t$, $1/\Delta t$, $\Delta V$), wheel zoom & pan, Cooley–Tukey FFT harmonic spectrum & THD%, X–Y Lissajous phase portraits, `#deck=` share links, CSV export, and a 2,048-circuit WebGPU `.sel` Monte Carlo phosphor density cloud.
+- **Workbench**: live auto-layout IEEE SVG schematic with click-to-probe node pills, dual measurement cursors (`A` & `B`, $\Delta t$, $1/\Delta t$, $\Delta V$), wheel zoom & pan, Cooley–Tukey FFT harmonic spectrum & THD%, X–Y Lissajous phase portraits, `#deck=` share links, CSV export, `.mc` yield histograms for the deck on screen, and a 2,048-circuit WebGPU `.sel` Monte Carlo phosphor density cloud.
 
 `LEVEL=44` is a MOSFET that is smooth from weak to strong inversion, with terminal charges that sum
 to zero:
@@ -57,6 +57,26 @@ A part is an `R`, `C`, `L`, controlled-source gain, source DC value, or a MOSFET
 searches from the deck's own values, then from seven more points; a miss means it found no answer, not
 that there is none.
 
+`.mc` draws a deck's parts at random and counts the copies that meet the limits (browser only; `ospice.py`
+ignores the line):
+
+```spice
+.mc 4096 R*(5%) C1(10%) M*.VTO(3m gauss) nch.KP(10%) seed=3
++ target pm(v(out))>60 ac_db(v(out), 1k)>-3 dc(v(out))
+```
+
+`R*` varies each match on its own; `M1.VTO` varies one device, `nch.VTO` every device of that model
+together. `5%` is uniform within ±5 %, `5% gauss` has that standard deviation, and without `%` the number is
+in the part's own unit. Targets are those of `.optimize` with `<`, `>` or no limit. Without a `.mc` line the
+MONTE CARLO tab varies every `R`, `C` and `L` by 5 %. It cannot vary `K`, `RB`/`RC`/`RE`, or a source with a
+waveform.
+
+The page writes a WebGPU shader for the deck and solves all trials at once in 32 bits. Each trial is
+solved as its difference from the double-precision nominal circuit, on that circuit's own time steps. A trial
+that does not settle is redone in double precision (at most 256; the rest count as failures), and eight others are
+solved again in double precision so that the page can show how far apart the two are. In `tests/test_mc.py` that is
+within 0.5 % for `.tran`, 0.001 dB and 0.01°. Without WebGPU it runs up to 256 trials in double precision.
+
 | File | What it is |
 | --- | --- |
 | `sel/devices.sel` | Shockley/Zener diode, Level-1 and EKV-style MOSFETs, JFET, and Gummel–Poon BJT equations + symbolic Jacobians |
@@ -65,10 +85,11 @@ that there is none.
 | `sel/live.sel` | WebGPU step and KCL ledger targets compiled by `sel2metal` |
 | `ospice.py` | SPICE netlist/subcircuit parser, MNA `.op`/`.dc`/`.ac`/`.tran`, and adjoint `.noise`/`.sens` |
 | `optimize.py`, `viewer/optimize.mjs` | `.optimize`: adjoint gradients and L-BFGS-B, in Python and in the browser |
+| `viewer/mc.mjs`, `viewer/mckernel.mjs` | `.mc`: draws, yield, and the WGSL Newton and complex LU written for each deck |
 | `reference.py` | independent closed-form answers (Lambert-W, exact ODE, Bode transfer functions), used only by tests |
-| `live.py` | compiles `sel/` to `viewer/devices.sel.mjs` and `viewer/live/*.wgsl` |
+| `live.py` | compiles `sel/` to `viewer/devices.sel.mjs`, `viewer/devices.wgsl.mjs` and `viewer/live/*.wgsl` |
 | `viewer/sparse.mjs` | sparse LU for the browser engine: one Markowitz ordering, replayed across Newton steps and frequencies |
-| `viewer/worker.mjs`, `viewer/deckedit.mjs` | runs `.optimize` off the page's thread; writes values into a netlist without touching the rest |
+| `viewer/worker.mjs`, `viewer/deckedit.mjs` | runs `.optimize` and `.mc` off the page's thread; writes values into a netlist without touching the rest |
 | `viewer/schematic.mjs` | auto-layout monochrome IEEE SVG schematic with click-to-probe nodes |
 | `viewer/index.html` | zero-dependency monochrome SPICE workbench and WebGPU phosphor ensemble viewer |
 | `tests/ngspice_oracle.py`, `tests/fuzz_decks.py` | batch ngspice runner and the seeded 250-deck generator behind `tests/test_ngspice.py` |
@@ -92,4 +113,5 @@ Both simulators are set to the same `kT/q`: ngspice uses the 2014 CODATA constan
 `tests/test_mosfet.py`, `tests/test_gummel_poon.py` and `tests/test_flicker.py` hold the Level-1 body
 effect, the full BJT model and 1/f noise (`KF`, `AF`, and `NLEV` 0 to 3 on a MOSFET) to the same limits. Nothing here covers `CBS` or
 bulk junction current (ospice has neither), the `LEVEL=44` equations (ngspice has no such model), `PULSE` with zero rise or fall time, `.ic`, `.subckt`, `.sens`, temperatures other
-than 27 C, or circuits that oscillate on their own. The WebGPU ensemble is checked separately.
+than 27 C, or circuits that oscillate on their own. The WebGPU ensemble is checked
+separately, and `tests/test_mc.py` compares a few of the `.mc` trials with ngspice.

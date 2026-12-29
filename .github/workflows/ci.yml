@@ -16,8 +16,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: sudo apt-get update && sudo apt-get install -y ngspice
+      - run: sudo apt-get update && sudo apt-get install -y ngspice mesa-vulkan-drivers
       - run: ngspice --version
       - run: pip install -r requirements.txt
       - run: pytest -n auto -ra
+        env:
+          OSPICE_SOFTWARE_GPU: 1    # the runner has Chrome but no GPU
       - run: node tests/bench_mesh.mjs

@@ -3,7 +3,8 @@
 // compiled directly from sel/devices.sel via `sel2metal ir`.
 
 import * as SEL from './devices.sel.mjs';
-import {optimize, parseOptimize} from './optimize.mjs';
+import {optimize, parseOptimize, parseTargets} from './optimize.mjs';
+import {parseMc} from './mc.mjs';
 import {Accumulator, Pattern, SparseLU} from './sparse.mjs';
 
 const BOLTZMANN_K = 1.380649e-23;
@@ -186,7 +187,7 @@ export function parseDeck(text) {
     else joined.push(line);
   }
   const params = {}, models = {}, analyses = [], ic = {}, options = {}, subckts = {}, topLines = [];
-  let optimize = null;
+  let optimize = null, mc = null;
   let curSub = null;
   for (const line of joined) {
     if (/^\.subckt\b/i.test(line)) {
@@ -228,7 +229,8 @@ export function parseDeck(text) {
       } else if (cmd === '.optimize' || cmd === '.optimise') {
         const more = parseOptimize(line, tok => parseVal(tok, params), normNode);
         optimize = {parts: [...(optimize?.parts ?? []), ...more.parts], targets: [...(optimize?.targets ?? []), ...more.targets]};
-      } else if (cmd === '.op') analyses.push({kind: 'op', args: []});
+      } else if (cmd === '.mc') mc = parseMc(line, tok => parseVal(tok, params), (card, text) => parseTargets(card, text, tok => parseVal(tok, params), normNode));
+      else if (cmd === '.op') analyses.push({kind: 'op', args: []});
       else if (cmd === '.dc' && toks.length >= 5) {
         const a1 = [toks[1].toLowerCase(), parseVal(toks[2], params), parseVal(toks[3], params), parseVal(toks[4], params)];
         if (toks.length >= 9) a1.push(toks[5].toLowerCase(), parseVal(toks[6], params), parseVal(toks[7], params), parseVal(toks[8], params));
@@ -288,7 +290,7 @@ export function parseDeck(text) {
 
   const elements = expandSubckts(topLines, subckts).map(parseLine);
   if (!analyses.length) analyses.push({kind: 'op', args: []});
-  return {title, elements, topElements, subckts, models, analyses, params, ic, options, optimize};
+  return {title, elements, topElements, subckts, models, analyses, params, ic, options, optimize, mc};
 }
 
 function pnjlim(vnew, vold, vt, vcrit) {
@@ -407,8 +409,10 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT, {sized = false} = {}) 
 }
 
 // One deck's equations. Element values may be changed between calls if reset() follows.
-export function circuit(deck, gmin = GMIN_DEFAULT) {
+// With only (a string of element letters), evalFJ and buildAcReactive stamp just those; the unknowns stay the same.
+export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
   deck = withTerminalResistors(deck);
+  const stamped = only ? deck.elements.filter(e => only.includes(e.kind)) : deck.elements;
   const allNodes = [...new Set(deck.elements.flatMap(el => el.nodes))].filter(n => n !== '0');
   const nodes = allNodes.filter(n => !n.includes('#')), internal = allNodes.filter(n => n.includes('#')); // internal nodes follow the deck's own
   const nodeIdx = Object.fromEntries([...nodes, ...internal].map((n, i) => [n, i]));
@@ -569,7 +573,7 @@ export function circuit(deck, gmin = GMIN_DEFAULT) {
       indFlux[l2.name] += mv * x[branchIdx[l1.name]];
     }
 
-    for (const el of deck.elements) {
+    for (const el of stamped) {
       const k = el.kind;
       if (k === 'R') {
         const g = 1 / Math.max(1e-15, el.val);
@@ -762,7 +766,8 @@ export function circuit(deck, gmin = GMIN_DEFAULT) {
   }
 
   // .tran with step control by local truncation error; see run_tran in ospice.py.
-  function runTran(tstep, tstop) {
+  // record, a list, receives every accepted step; stops are further times to land on.
+  function runTran(tstep, tstop, {record = null, stops = []} = {}) {
     const n = Math.max(1, Math.ceil(tstop / tstep - 1e-9)), dt = tstop / n, tiny = 1e-9 * dt, hMin = 1e-6 * dt;
     const fixed = deck.options.step === 'fixed', gear = deck.options.method === 'gear', hMax = fixed ? dt : Math.max(dt, tstop / 50);
     const labels = [...[...nodes, ...internal].map(k => `v(${k})`), ...branchElems.map(e => `i(${e.name})`)];
@@ -773,12 +778,13 @@ export function circuit(deck, gmin = GMIN_DEFAULT) {
     const rateKeys = qKeys.map(k => k.startsWith('phi:') ? `v:${k.slice(4)}` : `i:${k.slice(2)}`);      // dq/dt, dphi/dt
     const qMax = qKeys.map(k => Math.max(Q_FLOOR, Math.abs(state[k])));
     const xMax = labels.map((_, i) => Math.max(i < nNodes ? 1e-6 : 1e-9, Math.abs(x[i])));
-    const marks = [...new Set(deck.elements.flatMap(e => waveCorners(e.wave, tstop)))].sort((p, q) => p - q).filter((c, i, all) => c > tiny && c < tstop - tiny && (i === 0 || c - all[i - 1] > 0));
+    const marks = [...new Set(deck.elements.flatMap(e => waveCorners(e.wave, tstop)).concat(stops))].sort((p, q) => p - q).filter((c, i, all) => c > tiny && c < tstop - tiny && (i === 0 || c - all[i - 1] > 0));
     marks.push(tstop);
+    record?.push({t: 0, x});
     let t = 0, next = 1, steps = 0, rejected = 0;
     for (const mark of marks) {
       if (mark - t <= tiny && mark !== tstop) continue;
-      const start = {t, x, state, next};
+      const start = {t, x, state, next}, recorded = record?.length;
       // qs: charge history from the corner on. xs: solution history from the first step after it,
       // because currents and resistive voltages may jump at the corner itself.
       let qs = [{t, y: qKeys.map(k => state[k])}], xs = [], h = dt / 256, land = fixed;
@@ -821,6 +827,7 @@ export function circuit(deck, gmin = GMIN_DEFAULT) {
           if (qs.length === 2) {            // the Backward-Euler step out of the corner was too long: redo it
             h = Math.max(hMin, tested * Math.max(0.1, 0.8 / Math.sqrt(errQ)));
             ({t, x, state, next} = start); qs = [qs[0]]; xs = [];
+            if (record) record.length = recorded;
           } else h = Math.max(hMin, hNow * Math.max(0.1, 0.8 / Math.cbrt(errQ)));
           continue;
         }
@@ -829,6 +836,7 @@ export function circuit(deck, gmin = GMIN_DEFAULT) {
         if (errX > 1 && !land && next <= n && next * dt < tNew - tiny) { rejected++; land = true; continue; }
         land = fixed || errX > 1;
         steps++;
+        record?.push({t: tNew, x: xNew, h: hNow, hPrev, first});
         // Outputs inside the first step waited for this one: the corner itself is on the wrong side of a jump.
         if (qs.length === 2) next = start.next;
         xs = [...xs.slice(-2), {t: tNew, y: xNew}];
@@ -903,7 +911,7 @@ export function circuit(deck, gmin = GMIN_DEFAULT) {
       if (i2 >= 0) Cac.add(i2, i2, c);
       if (i1 >= 0 && i2 >= 0) { Cac.add(i1, i2, -c); Cac.add(i2, i1, -c); }
     };
-    for (const el of deck.elements) {
+    for (const el of stamped) {
       if (el.kind === 'C') stampC(el.nodes[0], el.nodes[1], el.val);
       else if (el.kind === 'L') { const idx = branchIdx[el.name]; Cac.add(idx, idx, -el.val); }
       else if (el.kind === 'D') {
@@ -1126,5 +1134,5 @@ export function circuit(deck, gmin = GMIN_DEFAULT) {
     return results;
   }
 
-  return {nodeIdx, dim, lu, reset, solveNR, evalFJ, buildAcReactive, mosSize, runTran, analyse};
+  return {deck, nodeIdx, nNodes, dim, lu, reset, solveNR, evalFJ, buildAcReactive, mosSize, mosParams, diodeParams, jfetParams, jfetGate, bjtParams, runTran, analyse};
 }

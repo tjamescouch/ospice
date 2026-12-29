@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8"><title>ospice: WebGPU Monte Carlo</title>
+<script type="module">
+// Opened by chrome.py. Takes the jobs from /jobs, and posts to /result what WebGPU makes of each.
+import {parseDeck} from '/viewer/spice.mjs';
+import {Trials, openGpu, solveOnGpu, monteCarlo} from '/viewer/mc.mjs';
+const out = {adapter: null, results: {}};
+try {
+  const device = await openGpu();
+  if (device) {
+    const info = (await navigator.gpu.requestAdapter()).info;
+    out.adapter = `${info.vendor} ${info.architecture} ${info.description}`.trim();
+    let lost = ''; device.addEventListener('uncapturederror', e => { lost ||= e.error.message; });
+    for (const [name, {text, compare = 0, whole = false, most}] of Object.entries(await (await fetch('/jobs')).json())) {
+      try {
+        const t0 = performance.now();
+        if (whole) { const r = await monteCarlo(parseDeck(text), device); out.results[name] = {...r, parts: null, targets: r.targets.map(t => ({...t, got: Array.from(t.got)}))}; }
+        else {
+          const tr = new Trials(parseDeck(text)), {got, failed, steps, batch} = await solveOnGpu(device, tr, undefined, most), ms = performance.now() - t0;
+          out.results[name] = {ms, steps, batch, failed: failed.reduce((a, b) => a + b, 0), got: got.map(g => Array.from(g.subarray(0, compare), v => Number.isFinite(v) ? v : null)),
+            want: Array.from({length: compare}, (_, m) => tr.measure(m).map(v => Number.isFinite(v) ? v : null)), flags: Array.from(failed.subarray(0, compare)), drawn: Object.fromEntries(tr.parts.map(p => [p.label, Array.from(p.values.subarray(0, compare))]))};
+        }
+        if (lost) throw new Error(lost);
+      } catch (e) { out.results[name] = {error: `${e.message}`}; lost = ''; }
+    }
+  }
+} catch (e) { out.error = `${e.message}\n${e.stack}`; }
+await fetch('/result', {method: 'POST', body: JSON.stringify(out)});
+</script>

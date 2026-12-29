@@ -119,31 +119,22 @@ def _parse_forward_ssa(ir_text: str, param_names: list[str]) -> tuple[list[tuple
     return insns, out_reg
 
 
-def _emit_js_fn(fname: str, params: list[str], insns: list[tuple[str, str, list[str]]], outs: list[str], bundle: bool) -> str:
-    op_map = {
-        "Add": lambda a: f"({a[0]} + {a[1]})",
-        "Sub": lambda a: f"({a[0]} - {a[1]})",
-        "Mul": lambda a: f"({a[0]} * {a[1]})",
-        "Div": lambda a: f"({a[0]} / {a[1]})",
-        "Neg": lambda a: f"(-{a[0]})",
-        "Exp": lambda a: f"Math.exp({a[0]})",
-        "Log": lambda a: f"Math.log({a[0]})",
-        "Sqrt": lambda a: f"Math.sqrt({a[0]})",
-        "Sin": lambda a: f"Math.sin({a[0]})",
-        "Cos": lambda a: f"Math.cos({a[0]})",
-        "Abs": lambda a: f"Math.abs({a[0]})",
-        "MinElem": lambda a: f"Math.min({a[0]}, {a[1]})",
-        "MaxElem": lambda a: f"Math.max({a[0]}, {a[1]})",
-        "Pow": lambda a: f"Math.pow({a[0]}, {a[1]})",
-        "CmpLt": lambda a: f"({a[0]} < {a[1]} ? 1.0 : 0.0)",
-        "CmpLe": lambda a: f"({a[0]} <= {a[1]} ? 1.0 : 0.0)",
-        "CmpGt": lambda a: f"({a[0]} > {a[1]} ? 1.0 : 0.0)",
-        "CmpGe": lambda a: f"({a[0]} >= {a[1]} ? 1.0 : 0.0)",
-        "CmpEq": lambda a: f"({a[0]} === {a[1]} ? 1.0 : 0.0)",
-        "Where": lambda a: f"({a[0]} !== 0 ? {a[1]} : {a[2]})",
-        "Select": lambda a: f"({a[0]} !== 0 ? {a[1]} : {a[2]})",
-    }
-    # Symbolic derivatives repeat whole subexpressions: compute each once, and only what the result needs.
+JS_OPS = {
+    "Add": "({0} + {1})", "Sub": "({0} - {1})", "Mul": "({0} * {1})", "Div": "({0} / {1})", "Neg": "(-{0})",
+    "Exp": "Math.exp({0})", "Log": "Math.log({0})", "Sqrt": "Math.sqrt({0})", "Sin": "Math.sin({0})", "Cos": "Math.cos({0})",
+    "Abs": "Math.abs({0})", "MinElem": "Math.min({0}, {1})", "MaxElem": "Math.max({0}, {1})", "Pow": "Math.pow({0}, {1})",
+    "CmpLt": "({0} < {1} ? 1.0 : 0.0)", "CmpLe": "({0} <= {1} ? 1.0 : 0.0)", "CmpGt": "({0} > {1} ? 1.0 : 0.0)",
+    "CmpGe": "({0} >= {1} ? 1.0 : 0.0)", "CmpEq": "({0} === {1} ? 1.0 : 0.0)",
+    "Where": "({0} !== 0 ? {1} : {2})", "Select": "({0} !== 0 ? {1} : {2})",
+}
+WGSL_OPS = {op: form.replace("Math.", "") for op, form in JS_OPS.items() if not op.startswith("Cmp")} | {
+    "Where": "select({2}, {1}, {0} != 0.0)", "Select": "select({2}, {1}, {0} != 0.0)",
+    "CmpLt": "f32({0} < {1})", "CmpLe": "f32({0} <= {1})", "CmpGt": "f32({0} > {1})", "CmpGe": "f32({0} >= {1})", "CmpEq": "f32({0} == {1})",
+}
+
+
+def _needed(insns: list[tuple[str, str, list[str]]], outs: list[str]):
+    """Symbolic derivatives repeat whole subexpressions: compute each once, and only what the result needs."""
     first: dict[tuple[str, ...], str] = {}
     same: dict[str, str] = {}
     unique = []
@@ -153,28 +144,40 @@ def _emit_js_fn(fname: str, params: list[str], insns: list[tuple[str, str, list[
         if same[dst] == dst:
             unique.append((dst, op, args))
     outs = [same.get(r, r) for r in outs]
-    needed, insns = set(outs), []
+    needed, kept = set(outs), []
     for dst, op, args in reversed(unique):
         if dst in needed:
             needed.update(args)
-            insns.append((dst, op, args))
-    insns.reverse()
+            kept.append((dst, op, args))
+    return kept[::-1], outs
+
+
+def _emit_js_fn(fname: str, params: list[str], insns, outs: list[str], bundle: bool) -> str:
     lines = [f"export function {fname}({', '.join(params)}) {{"]
     for dst, op, args in insns:
-        expr = repr(float(args[0])) if op == "Const" else op_map[op](args)
-        lines.append(f"  const {dst} = {expr};")
+        lines.append(f"  const {dst} = {repr(float(args[0])) if op == 'Const' else JS_OPS[op].format(*args)};")
     lines.append(f"  return [{', '.join(outs)}];" if bundle else f"  return {outs[0]};")
-    lines.append("}")
-    return "\n".join(lines)
+    return "\n".join([*lines, "}"])
+
+
+def _emit_wgsl_fn(fname: str, params: list[str], insns, outs: list[str], bundle: bool) -> str:
+    result = f"array<f32, {len(outs)}>" if bundle else "f32"
+    lines = [f"fn {fname}({', '.join(f'{p}: f32' for p in params)}) -> {result} {{"]
+    for dst, op, args in insns:
+        lines.append(f"  let {dst}: f32 = {repr(float(args[0])) if op == 'Const' else WGSL_OPS[op].format(*args)};")
+    lines.append(f"  return {result}({', '.join(outs)});" if bundle else f"  return {outs[0]};")
+    return "\n".join([*lines, "}"])
 
 
 def build_devices_js(sel2metal: str, out_file: pathlib.Path) -> None:
+    """The device library as JavaScript, and beside it as WGSL for viewer/mc.mjs."""
     dev_src = (ospice.HERE / "sel" / "devices.sel").read_text()
     blocks = [
         "// Generated from sel/devices.sel by live.py via `sel2metal ir` (C++20 symbolic autodiff).",
         "// Do not edit by hand; edit sel/devices.sel and re-run `python live.py`.",
         "",
     ]
+    wgsl = [*blocks[:2], "", "export default /* wgsl */ `"]
     with tempfile.TemporaryDirectory() as tmp:
         tmp_p = pathlib.Path(tmp)
         for fname, params in DEVICE_SPECS:
@@ -188,10 +191,12 @@ def build_devices_js(sel2metal: str, out_file: pathlib.Path) -> None:
                 tag = (lambda r: r) if len(members) == 1 else (lambda r, k=k: re.sub(r"^r(\d+)$", rf"r{k}_\1", r))
                 insns += [(tag(dst), op, args if op == "Const" else [tag(a) for a in args]) for dst, op, args in body]
                 outs.append(tag(out_reg))
-            blocks.append(_emit_js_fn(fname, params, insns, outs, fname in ospice.BUNDLES))
-            blocks.append("")
+            insns, outs = _needed(insns, outs)
+            blocks += [_emit_js_fn(fname, params, insns, outs, fname in ospice.BUNDLES), ""]
+            wgsl += [_emit_wgsl_fn(fname, params, insns, outs, fname in ospice.BUNDLES), ""]
     out_file.parent.mkdir(parents=True, exist_ok=True)
     out_file.write_text("\n".join(blocks))
+    out_file.with_name("devices.wgsl.mjs").write_text("\n".join([*wgsl, "`;", ""]))
 
 
 def build_live_run(name: str, cfg: dict, sel2metal: str, out: pathlib.Path) -> None:
