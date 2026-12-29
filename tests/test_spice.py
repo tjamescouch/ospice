@@ -27,7 +27,7 @@ D1 anode 0 DREF
 .end"""
         op = ospice.simulate(deck)["op"]
         vd_got = op["values"]["v(anode)"]
-        vd_ref, _ = reference.diode_resistor_op(vsrc, r, Is=1e-14, nVt=ospice.VT_300K, gmin=ospice.GMIN_DEFAULT)
+        vd_ref, _ = reference.diode_resistor_op(vsrc, r, Is=1e-14, nVt=ospice.VT_NOM, gmin=ospice.GMIN_DEFAULT)
         assert abs(vd_got - vd_ref) < 1e-11
         assert op["worst_kcl"] < 1e-12
 
@@ -187,7 +187,7 @@ R3 n1 0 2k
         N=2, G=np.zeros((2, 2)),
         Ggnd=np.array([1e-3 + 0.25e-3 + ospice.GMIN_DEFAULT, 0.5e-3 + ospice.GMIN_DEFAULT]),
         Iext=np.array([5.0 * 1e-3, 0.0]), Ad=np.array([[1.0, -1.0]]),
-        Voff_d=np.array([0.0]), Is_d=np.array([2e-14]), nVt_d=np.array([ospice.VT_300K]),
+        Voff_d=np.array([0.0]), Is_d=np.array([2e-14]), nVt_d=np.array([ospice.VT_NOM]),
         gmin=ospice.GMIN_DEFAULT,
     ))
     sol = p.run("op")
@@ -219,7 +219,7 @@ def test_cmos_and_bjt_against_closed_form_references():
     assert abs(-op_cmos["i(vdd)"] - id_lam0 * (1.0 + lam * vm_exact)) / id_lam0 < 1e-5
 
     Vcc, Vbb, Rb, Rc, Is, bf, br = 12.0, 2.4, 33e3, 2.2e3, 1e-15, 150.0, 2.0
-    vb_ref, vc_ref = reference.bjt_ce_op(Vcc, Rb, Vbb, Rc, Is, bf, br, ospice.VT_300K)
+    vb_ref, vc_ref = reference.bjt_ce_op(Vcc, Rb, Vbb, Rc, Is, bf, br, ospice.VT_NOM)
     op_bjt = ospice.simulate(
         f"Vcc vcc 0 DC {Vcc}\nVbb vbb 0 DC {Vbb}\nRb vbb base {Rb}\nRc vcc col {Rc}\nQ1 col base 0 QMOD\n"
         f".model QMOD NPN(IS={Is} BF={bf} BR={br})\n.op\n.end"
