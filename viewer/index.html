@@ -293,10 +293,10 @@ X3 n3 n1 vdd INV
 C1 n1 0 35f
 C2 n2 0 35f
 C3 n3 0 35f
-.model NM NMOS(VTO=0.6 KP=190u LAMBDA=0.02 CGS=12f CGD=6f)
-.model PM PMOS(VTO=-0.6 KP=95u LAMBDA=0.02 CGS=16f CGD=8f)
+.model NM NMOS(VTO=0.6 KP=190u LAMBDA=0.02 CGSO=1.2n CGDO=0.6n)
+.model PM PMOS(VTO=-0.6 KP=95u LAMBDA=0.02 CGSO=0.8n CGDO=0.4n)
 .ic V(n1)=0.2 V(n2)=3.1
-.tran 0.03n 8n
+.tran 0.03n 8n 0 1p
 .end`,
 
   bjt_amp: `* Ebers-Moll 2N3904 Common-Emitter Audio Amplifier (Check FFT Tab!)
@@ -343,8 +343,8 @@ C1 tank emit 2.2n
 C2 emit 0 2.2n
 Q1 tank base emit QRF
 .model QRF NPN(IS=1e-15 BF=180 VAF=80 CJE=3p CJC=2p TF=0.2n)
-.ic V(tank)=9.6 V(emit)=1.9
-.tran 0.04u 14u
+.ic V(emit)=1.9
+.tran 0.02u 14u 0 2n
 .end`,
 
   transformer: `* Coupled Step-Up Transformer Pulse Drive (Mutual Inductance K=0.985)
