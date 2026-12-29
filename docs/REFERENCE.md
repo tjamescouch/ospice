@@ -15,13 +15,14 @@ The IEEE schematic and the SPICE netlist are two live views of one text. Edit th
 | Edit value or model | Double-click the component |
 | Undo | `⌘Z` / `Ctrl+Z` inside the schematic pane |
 
-## CRT Hardware Oscilloscope Controls
+## Direct-Manipulation CRT Oscilloscope & Point-to-Probe Schematic
 
-The waveform stage models a calibrated `10 × 8` division monochrome phosphor CRT oscilloscope:
+Both the schematic and the `10 × 8` division phosphor CRT oscilloscope are operated directly without toolbar clutter:
 
-- **Timebase & Vertical Scale (`TIME/DIV`, `VOLTS/DIV`)**: Stepped in `1–2–5` sequences per division (`◀` / `▶`, click readout to return to `AUTO`), with `0.2 div` minor crosshair subdivisions, `10% / 90%` rise-time dotted lines, and a `0▸` ground reference marker.
-- **Edge Trigger (`TRIG` & `LVL`)**: Rising-edge (`AUTO ↗`), falling-edge (`AUTO ↘`), or `FREE` run with right-bezel `◂T` threshold and top-bezel `▼` pre-trigger markers.
-- **Live Electron Sweep & Phosphor Bloom (`● LIVE SWEEP`, `SINGLE`, `INTENSITY`)**: Multi-pass phosphor halo rendering and real-time beam sweep across `.tran`, `.dc`, and `X–Y` Lissajous phase portraits.
+- **Point-to-Probe (Hover or `Tab` Focus)**: Moving the pointer (or keyboard focus) over any wire, pin, node label, rail, or component lights up the net/part, opens a floating operating-point & waveform popover (`DC`, `ΔV`, `I`, `P`, `gm`, `Vpp`), and **live-previews** that node or component's differential `ΔV` trace in bright phosphor on the CRT oscilloscope.
+- **Click-to-Probe**: Click any wire, pin, component, or node pill to solo-probe that signal on the oscilloscope (`Shift+Click` adds multi-channel probes; click again or press `ALL` to restore all traces).
+- **Accessible Semantic DOM / ARIA Circuit Tree**: Every component (`[data-part]`), electrical node (`[data-wire-net]`), node probe (`[data-net]`), pin (`[data-pin]`), and rail (`[data-rail]`) is a focusable, ARIA-labeled (`role`, `aria-roledescription`, `aria-label`, `aria-pressed`, `aria-describedby`) DOM element paired with a polite `aria-live` status announcer.
+- **Direct Scope Glass Controls**: Scroll wheel adjusts `TIME/DIV`; `Shift+Wheel` (or scrolling over the left voltage axis) steps calibrated `1–2–5` `VOLTS/DIV`; dragging the right-bezel `◂T` marker adjusts trigger threshold; clicking `TRIG'D ↗` cycles rising/falling/free trigger; double-clicking auto-fits.
 
 ## `LEVEL=44` Continuous-Inversion MOSFET
 

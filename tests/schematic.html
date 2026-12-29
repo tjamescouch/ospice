@@ -15,9 +15,9 @@ C1 out 0 1u
 `;
 const box = document.querySelector('#box'), steps = {};
 box.setPointerCapture = box.releasePointerCapture = () => {};                     // made-up pointers cannot be captured
-let text = FIRST, electrical = null, said = '', toggled = '';
-const draw = () => s.show(text, parseDeck(text), null, new Set());
-const s = new Schematic(box, {edit(t, e) { text = t; electrical = e; draw(); }, toggle: k => { toggled = k; }, say: m => { said = m; }});
+let text = FIRST, electrical = null, said = '', toggled = '', hovered = null, probed = null;
+const draw = () => s.show(text, parseDeck(text), {values: {'v(in)': 5, 'v(out)': 5}, devices: {r1: {i: 0, p: 0}}}, new Set(), {'v(out)': {min: 0, max: 5, vpp: 5}});
+const s = new Schematic(box, {edit(t, e) { text = t; electrical = e; draw(); }, toggle: k => { toggled = k; }, hover: h => { hovered = h; }, probe: p => { probed = p; }, say: m => { said = m; }});
 const screen = ([x, y]) => { const p = new DOMPoint(x, y).matrixTransform(s.svg.getScreenCTM()); return {clientX: p.x, clientY: p.y}; };
 const send = (type, at) => { const p = screen(at); (document.elementFromPoint(p.clientX, p.clientY) ?? box).dispatchEvent(new (type === 'dblclick' ? MouseEvent : PointerEvent)(type, {...p, bubbles: true, cancelable: true, button: 0, pointerId: 1})); };
 const click = at => { send('pointerdown', at); send('pointerup', at); };
@@ -70,6 +70,16 @@ try {
   steps['undo to the start'] = text === FIRST;
   box.querySelector('[data-net=out]').dispatchEvent(new MouseEvent('click', {bubbles: true}));
   steps['a net label toggles its trace'] = toggled === 'v(out)';
+  const tip = box.querySelector('#schem-inspector-tip');
+  send('pointermove', mid('r1'));
+  steps['hovering a part pops up inspector and live-probes'] = tip?.getAttribute('aria-hidden') === 'false' && /R1/.test(tip?.textContent || '') && hovered?.kind === 'part' && hovered?.name === 'r1';
+  const [wx, wy] = pin('r1', 0), wp = s.map.pins.find(p => p.el.name === 'r1' && p.i === 0);
+  click([wx + 10 * wp.out[0], wy + 10 * wp.out[1]]);
+  steps['clicking a wire directly probes its node'] = probed?.kind === 'net' && probed?.sig === 'v(in)';
+  steps['ARIA attributes cover components, nets, pins, rails and live status'] =
+    s.svg.getAttribute('role') === 'group' &&
+    Boolean(box.querySelector('[role=status][aria-live=polite]')) &&
+    [...s.svg.querySelectorAll('[data-part],[data-wire-net],[data-net],[data-pin]')].every(n => n.getAttribute('role') === 'button' && n.getAttribute('tabindex') === '0' && Boolean(n.getAttribute('aria-label')));
 } catch (e) { steps.error = `${e.message} ${e.stack}`; }
 await fetch('/result', {method: 'POST', body: JSON.stringify({steps, text, said})});
 </script>
