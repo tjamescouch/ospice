@@ -1,0 +1,55 @@
+-- Ensemble transient SPICE dynamics in SEL, compiled to WebGPU by sel2metal
+-- (matching owavefront/sel/schrodinger.sel + live.sel).
+--
+-- M parallel nonlinear RLC-diode envelope/rectifier-resonator circuits with per-instance
+-- component tolerances (Rs[m], L_inv[m], C1[m], C2[m], Gload[m], Is_m[m]).
+-- State q has shape (4, M):
+--   q[0, m] = v1   (input RLC resonator tank node voltage, V)
+--   q[1, m] = iL   (inductor branch current, A)
+--   q[2, m] = v2   (rectified output capacitor node voltage across nonlinear diode + load, V)
+--   q[3, m] = t_s  (simulation clock, s)
+
+iL_step(q)[m] =
+  (q[1, m] + dt * L_inv[m] * (vs - q[0, m])) / (1.0 + dt * L_inv[m] * Rs[m])
+  where vs = Vamp * sin(omega * (q[3, m] + dt))
+
+nr_init(q)[r: 0..1, m] = (1 - r) * q[0, m] + r * q[2, m]
+
+nr_step(q, iL_n, u)[r: 0..1, m] =
+  (1 - r) * (u[0, m] - dv1) + r * (u[1, m] - dv2)
+  where g1  = C1[m] / dt
+        g2  = C2[m] / dt
+        vd  = u[0, m] - u[1, m]
+        id  = diode_i(vd, Is_m[m], nVt0, gmin0)
+        gd  = diode_g(vd, Is_m[m], nVt0, gmin0)
+        f1  = g1 * (u[0, m] - q[0, m]) - iL_n[m] + id
+        f2  = g2 * (u[1, m] - q[2, m]) + Gload[m] * u[1, m] - id
+        j11 = g1 + gd
+        j22 = g2 + Gload[m] + gd
+        det = j11 * j22 - gd * gd
+        dv1 = max(-0.25, min(0.25, (j22 * f1 + gd * f2) / det))
+        dv2 = max(-0.25, min(0.25, (gd * f1 + j11 * f2) / det))
+
+solve_tank(q, iL_n) =
+  nr_step(q, iL_n, nr_step(q, iL_n, nr_step(q, iL_n, nr_step(q, iL_n, nr_step(q, iL_n, nr_init(q))))))
+
+pack_state(q, iL_n, u)[s: 0..3, m] =
+  ((s < 0.5) * u[0, m] +
+   (s > 0.5) * (s < 1.5) * iL_n[m] +
+   (s > 1.5) * (s < 2.5) * u[1, m] +
+   (s > 2.5) * (q[3, m] + dt))
+
+step_one(q) = pack_state(q, iL_n, solve_tank(q, iL_n))
+  where iL_n = iL_step(q)
+
+kcl_res(q0, q1)[m] =
+  abs((C1[m] / dt) * (q1[0, m] - q0[0, m]) - q1[1, m] + id) +
+  abs((C2[m] / dt) * (q1[2, m] - q0[2, m]) + Gload[m] * q1[2, m] - id)
+  where id = diode_i(q1[0, m] - q1[2, m], Is_m[m], nVt0, gmin0)
+
+kcl_rms_fn(q0, q1) = sqrt((+[m] kcl_res(q0, q1)[m]^2) / M_count)
+
+advance(q0) = (q[steps], ledger)
+  where q[t: 0..steps] = step_one(q[t-1])
+        q[0] = q0
+        ledger[t: 0..steps] = kcl_rms_fn(q[max(0, t-1)], q[t])

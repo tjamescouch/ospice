@@ -1,0 +1,494 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ospice</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#000;color:#e5e5e5;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;overflow:hidden}
+#app{display:grid;grid-template-rows:40px 1fr;height:100vh}
+header{display:flex;align-items:center;gap:12px;padding:0 14px;border-bottom:1px solid #1f1f1f;background:#000}
+.brand{font-weight:700;letter-spacing:1.6px;color:#fff;font-size:12.5px}
+.brand span{color:#666;font-weight:400}
+.sep{width:1px;height:16px;background:#222}
+select,button{background:#090909;color:#e5e5e5;border:1px solid #2a2a2a;padding:4px 10px;font:inherit;cursor:pointer;border-radius:2px}
+select:hover,button:hover{border-color:#666;color:#fff}
+button.primary{background:#fff;color:#000;border-color:#fff;font-weight:700}
+button.primary:hover{background:#d4d4d4;border-color:#d4d4d4}
+button.active{border-color:#fff;color:#fff;background:#161616}
+.ledger{margin-left:auto;color:#888;font-size:11px;white-space:nowrap}
+.ledger b{color:#e5e5e5;font-weight:600}
+main{display:grid;grid-template-columns:390px 1fr;min-height:0}
+#left{display:grid;grid-template-rows:1fr auto;border-right:1px solid #1f1f1f;min-height:0;background:#030303}
+#deck{width:100%;height:100%;background:#030303;color:#e5e5e5;border:0;outline:0;resize:none;padding:14px;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;tab-size:2}
+#opbox{border-top:1px solid #1f1f1f;padding:10px 14px;max-height:190px;overflow:auto;background:#000;font-size:11px;color:#999}
+#opbox table{width:100%;border-collapse:collapse}
+#opbox td{padding:2px 0;border-bottom:1px solid #111}
+#opbox td:last-child{text-align:right;color:#e5e5e5}
+#right{position:relative;display:grid;grid-template-rows:32px 1fr;background:#000;min-height:0}
+#signals{display:flex;align-items:center;gap:10px;padding:0 14px;border-bottom:1px solid #141414;overflow-x:auto;font-size:11px;color:#888}
+.sig-chip{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border:1px solid #262626;cursor:pointer;user-select:none;color:#ccc}
+.sig-chip.off{opacity:.35;border-color:#151515}
+.swatch{width:12px;height:2px;background:#fff;display:inline-block}
+#stage{position:relative;min-height:0;background:#000}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:crosshair}
+#readout{position:absolute;top:10px;right:14px;background:rgba(0,0,0,.84);border:1px solid #222;padding:6px 10px;font-size:11px;color:#aaa;pointer-events:none;white-space:pre}
+@media (max-width:860px){main{grid-template-columns:1fr;grid-template-rows:42vh 1fr}#left{border-right:0;border-bottom:1px solid #1f1f1f}}
+</style>
+<div id="app">
+  <header>
+    <div class="brand">O<span>/</span>SPICE</div>
+    <div class="sep"></div>
+    <select id="preset" aria-label="Circuit preset">
+      <option value="bridge">Full-Wave Bridge Rectifier (.tran)</option>
+      <option value="cmos">CMOS Inverter VTC (.dc)</option>
+      <option value="cmos_tran">CMOS Inverter Switching (.tran)</option>
+      <option value="rlc_ac">RLC Resonant Bandpass (.ac Bode)</option>
+      <option value="bjt_ce">Common-Emitter BJT Amplifier (.tran)</option>
+      <option value="clipper">Asymmetric Diode Clipper (.tran)</option>
+    </select>
+    <button id="runBtn" class="primary">RUN</button>
+    <div class="sep"></div>
+    <button id="mcBtn" title="Run 2,048 parallel tolerance-varied circuits compiled from sel/ensemble.sel to WebGPU WGSL">WEBGPU ENSEMBLE (2048x .sel)</button>
+    <select id="mcPreset" style="display:none" aria-label="WebGPU Monte Carlo ensemble">
+      <option value="rectifier-mc">rectifier-mc (14% tolerance)</option>
+      <option value="resonator-mc">resonator-mc (18% high-Q)</option>
+      <option value="clipper-mc">clipper-mc (16% overdrive)</option>
+    </select>
+    <div class="ledger" id="ledger">SEL symbolic Jacobians · KCL residual: <b>—</b></div>
+  </header>
+  <main>
+    <section id="left">
+      <textarea id="deck" spellcheck="false" aria-label="SPICE netlist"></textarea>
+      <div id="opbox"></div>
+    </section>
+    <section id="right">
+      <div id="signals"></div>
+      <div id="stage">
+        <canvas id="plot"></canvas>
+        <div id="readout"></div>
+      </div>
+    </section>
+  </main>
+</div>
+<script type="module">
+import {simulate} from './spice.mjs';
+import {openDevice, openRun} from './solver.mjs';
+
+const PRESETS = {
+  bridge: `* Full-Wave Shockley Diode Bridge Rectifier + RC Ripple Filter
+Vin ac_p ac_n SIN(0 6.0 120)
+Rsrc ac_p n1 12
+Rgnd ac_n 0 0.01
+D1 n1 out DMOD
+D2 0 ac_n DMOD
+D3 ac_n out DMOD
+D4 0 n1 DMOD
+Cfilt out 0 22u
+Rload out 0 1.2k
+.model DMOD D(IS=1e-14 N=1.05 CJO=12p VJ=0.7)
+.tran 80u 25m
+.end`,
+
+  cmos: `* Shichman-Hodges Level-1 CMOS Inverter DC Voltage Transfer Curve
+Vdd vdd 0 DC 3.3
+Vin in 0 DC 1.65
+Mp out in vdd vdd PMOS1 W=24u L=1u
+Mn out in 0 0 NMOS1 W=12u L=1u
+.model NMOS1 NMOS(VTO=0.65 KP=180u LAMBDA=0.025)
+.model PMOS1 PMOS(VTO=-0.65 KP=90u LAMBDA=0.03)
+.dc Vin 0 3.3 0.02
+.end`,
+
+  cmos_tran: `* CMOS Inverter Capacitive Load Switching Transient
+Vdd vdd 0 DC 3.3
+Vin in 0 PULSE(0 3.3 0.4n 0.25n 0.25n 2.2n 5n)
+Mp out in vdd vdd PMOS1 W=24u L=1u
+Mn out in 0 0 NMOS1 W=12u L=1u
+Cload out 0 45f
+.model NMOS1 NMOS(VTO=0.65 KP=180u LAMBDA=0.02)
+.model PMOS1 PMOS(VTO=-0.65 KP=90u LAMBDA=0.025)
+.tran 0.04n 10n
+.end`,
+
+  rlc_ac: `* Series-Resonant RLC Bandpass Filter (.ac Bode Magnitude & Phase)
+Vin in 0 DC 0 AC 1 0
+L1 in mid 2.5m
+C1 mid out 1.013u
+Rload out 0 45
+.ac dec 60 100 100k
+.end`,
+
+  bjt_ce: `* Ebers-Moll NPN Common-Emitter Voltage Amplifier
+Vcc vcc 0 DC 12
+Vin in 0 SIN(0 0.025 2k)
+Rs in nb_in 600
+Cin nb_in base 4.7u
+R1 vcc base 47k
+R2 base 0 10k
+Rc vcc col 3.9k
+Re emit 0 1k
+Ce emit 0 47u
+Q1 col base emit Q2N3904
+.model Q2N3904 NPN(IS=6.734f BF=220 BR=4 VAF=74)
+.tran 8u 1.5m
+.end`,
+
+  clipper: `* Asymmetric Dual-Rail Shockley Diode Soft Clipper
+Vin in 0 SIN(0 3.2 1k)
+Rin in out 1.5k
+Dpos out vbias D1N4148
+Dneg 0 out D1N4148
+Vbias vbias 0 DC 0.9
+Cload out 0 15n
+.model D1N4148 D(IS=2.52n N=1.752 CJO=4p TT=11n)
+.tran 12u 2.5m
+.end`,
+};
+
+const LINE_STYLES = [
+  {color: '#ffffff', dash: []},
+  {color: '#9ca3af', dash: []},
+  {color: '#d4d4d8', dash: [6, 4]},
+  {color: '#71717a', dash: [2, 3]},
+  {color: '#a1a1aa', dash: [10, 4, 2, 4]},
+];
+
+const deckEl = document.querySelector('#deck');
+const presetEl = document.querySelector('#preset');
+const runBtn = document.querySelector('#runBtn');
+const mcBtn = document.querySelector('#mcBtn');
+const mcPresetEl = document.querySelector('#mcPreset');
+const ledgerEl = document.querySelector('#ledger');
+const opBoxEl = document.querySelector('#opbox');
+const signalsEl = document.querySelector('#signals');
+const canvas = document.querySelector('#plot');
+const readoutEl = document.querySelector('#readout');
+const ctx2d = canvas.getContext('2d');
+
+let currentRes = null;
+let hiddenSigs = new Set();
+let hoverX = null;
+let mcActive = false;
+let mcAnim = 0;
+
+function fmtEng(v, unit = '') {
+  if (!Number.isFinite(v)) return 'NaN';
+  const a = Math.abs(v);
+  if (a === 0 || a < 1e-18) return '0' + (unit ? ' ' + unit : '');
+  const tiers = [[1e9,'G'],[1e6,'M'],[1e3,'k'],[1,''],[1e-3,'m'],[1e-6,'u'],[1e-9,'n'],[1e-12,'p'],[1e-15,'f']];
+  for (const [s, p] of tiers) {
+    if (a >= s * 0.999) return (v / s).toFixed(a / s >= 100 ? 1 : a / s >= 10 ? 2 : 3) + p + unit;
+  }
+  return v.toExponential(2) + (unit ? ' ' + unit : '');
+}
+
+function renderOpTable(op) {
+  if (!op) { opBoxEl.innerHTML = ''; return; }
+  const rows = Object.entries(op).map(([k, v]) => {
+    const unit = k.startsWith('i(') ? 'A' : 'V';
+    return `<tr><td>${k}</td><td>${fmtEng(v, unit)}</td></tr>`;
+  }).join('');
+  opBoxEl.innerHTML = `<div style="color:#666;margin-bottom:4px;letter-spacing:1px">DC OPERATING POINT (.OP)</div><table>${rows}</table>`;
+}
+
+function renderSignalChips(names) {
+  signalsEl.innerHTML = '';
+  names.forEach((name, idx) => {
+    const st = LINE_STYLES[idx % LINE_STYLES.length];
+    const chip = document.createElement('div');
+    chip.className = 'sig-chip' + (hiddenSigs.has(name) ? ' off' : '');
+    chip.innerHTML = `<span class="swatch" style="background:${st.color};border-top:${st.dash.length ? '1px dashed ' + st.color : '0'}"></span>${name}`;
+    chip.onclick = () => {
+      if (hiddenSigs.has(name)) hiddenSigs.delete(name); else hiddenSigs.add(name);
+      chip.classList.toggle('off');
+      drawDeckPlot();
+    };
+    signalsEl.appendChild(chip);
+  });
+}
+
+function resizeCanvas() {
+  const r = canvas.parentElement.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(10, Math.round(r.width * dpr)), h = Math.max(10, Math.round(r.height * dpr));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  return {w, h, dpr};
+}
+
+function drawGrid(g, pad, pw, ph, xMin, xMax, yMin, yMax, xUnit, yUnit, logX = false) {
+  g.strokeStyle = '#141414';
+  g.lineWidth = 1;
+  g.fillStyle = '#666';
+  g.font = `${11 * (window.devicePixelRatio || 1)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+  const ny = 6;
+  for (let i = 0; i <= ny; i++) {
+    const y = pad.t + (i / ny) * ph;
+    g.beginPath(); g.moveTo(pad.l, y); g.lineTo(pad.l + pw, y); g.stroke();
+    const val = yMax - (i / ny) * (yMax - yMin);
+    g.textAlign = 'right'; g.textBaseline = 'middle';
+    g.fillText(yUnit === 'dB' ? val.toFixed(1) + ' dB' : yUnit === 'deg' ? val.toFixed(0) + '°' : fmtEng(val, yUnit), pad.l - 8, y);
+  }
+  const nx = 6;
+  for (let i = 0; i <= nx; i++) {
+    const frac = i / nx, x = pad.l + frac * pw;
+    g.beginPath(); g.moveTo(x, pad.t); g.lineTo(x, pad.t + ph); g.stroke();
+    const val = logX ? Math.pow(10, Math.log10(xMin) + frac * Math.log10(xMax / xMin)) : xMin + frac * (xMax - xMin);
+    g.textAlign = 'center'; g.textBaseline = 'top';
+    g.fillText(fmtEng(val, xUnit), x, pad.t + ph + 8);
+  }
+  if (yMin < 0 && yMax > 0) {
+    const y0 = pad.t + ((yMax - 0) / (yMax - yMin)) * ph;
+    g.strokeStyle = '#282828';
+    g.beginPath(); g.moveTo(pad.l, y0); g.lineTo(pad.l + pw, y0); g.stroke();
+  }
+}
+
+function drawDeckPlot() {
+  if (mcActive || !currentRes) return;
+  const {w, h, dpr} = resizeCanvas();
+  const g = ctx2d;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.fillStyle = '#000';
+  g.fillRect(0, 0, w, h);
+
+  const p = currentRes.primary;
+  if (p.kind === 'op') {
+    readoutEl.textContent = `OP converged in ${p.iterations} Newton steps\nmax |KCL| = ${p.worstKcl.toExponential(2)} A`;
+    return;
+  }
+
+  const pad = {l: 78 * dpr, r: 24 * dpr, t: 22 * dpr, b: 34 * dpr};
+  const pw = Math.max(10, w - pad.l - pad.r);
+
+  if (p.kind === 'ac') {
+    const gap = 26 * dpr, phHalf = Math.max(10, (h - pad.t - pad.b - gap) / 2);
+    const names = Object.keys(p.magDb).filter(n => !hiddenSigs.has(n));
+    const f0 = p.freq[0], f1 = p.freq[p.freq.length - 1];
+    let dbMin = Infinity, dbMax = -Infinity, phMin = -180, phMax = 180;
+    for (const n of names) {
+      for (const v of p.magDb[n]) { dbMin = Math.min(dbMin, v); dbMax = Math.max(dbMax, v); }
+    }
+    if (!Number.isFinite(dbMin)) { dbMin = -60; dbMax = 6; }
+    if (dbMax - dbMin < 6) { dbMax += 3; dbMin -= 3; } else { const m = 0.08 * (dbMax - dbMin); dbMax += m; dbMin -= m; }
+
+    drawGrid(g, pad, pw, phHalf, f0, f1, dbMin, dbMax, 'Hz', 'dB', true);
+    const pad2 = {l: pad.l, r: pad.r, t: pad.t + phHalf + gap, b: pad.b};
+    drawGrid(g, pad2, pw, phHalf, f0, f1, phMin, phMax, 'Hz', 'deg', true);
+
+    const xOf = f => pad.l + (Math.log10(f / f0) / Math.log10(f1 / f0)) * pw;
+    Object.keys(p.magDb).forEach((name, idx) => {
+      if (hiddenSigs.has(name)) return;
+      const st = LINE_STYLES[idx % LINE_STYLES.length];
+      g.strokeStyle = st.color; g.lineWidth = 1.6 * dpr; g.setLineDash(st.dash.map(d => d * dpr));
+      g.beginPath();
+      for (let k = 0; k < p.freq.length; k++) {
+        const x = xOf(p.freq[k]), y = pad.t + ((dbMax - p.magDb[name][k]) / (dbMax - dbMin)) * phHalf;
+        if (k === 0) g.moveTo(x, y); else g.lineTo(x, y);
+      }
+      g.stroke();
+      g.beginPath();
+      for (let k = 0; k < p.freq.length; k++) {
+        const x = xOf(p.freq[k]), y = pad2.t + ((phMax - p.phaseDeg[name][k]) / (phMax - phMin)) * phHalf;
+        if (k === 0) g.moveTo(x, y); else g.lineTo(x, y);
+      }
+      g.stroke();
+    });
+    g.setLineDash([]);
+    updateCursorReadout(p, pad, pw, h, dpr, true);
+    return;
+  }
+
+  // .tran or .dc
+  const ph = Math.max(10, h - pad.t - pad.b);
+  const xs = p.kind === 'tran' ? p.time : p.sweep;
+  const xUnit = p.kind === 'tran' ? 's' : 'V';
+  const allNames = Object.keys(p.traces).filter(n => n.startsWith('v('));
+  const names = allNames.filter(n => !hiddenSigs.has(n));
+  let yMin = Infinity, yMax = -Infinity;
+  for (const n of names) {
+    const arr = p.traces[n];
+    for (let i = 0; i < arr.length; i++) { if (arr[i] < yMin) yMin = arr[i]; if (arr[i] > yMax) yMax = arr[i]; }
+  }
+  if (!Number.isFinite(yMin)) { yMin = -1; yMax = 1; }
+  if (Math.abs(yMax - yMin) < 1e-6) { yMin -= 0.5; yMax += 0.5; }
+  else { const m = 0.08 * (yMax - yMin); yMin -= m; yMax += m; }
+
+  const xMin = xs[0], xMax = xs[xs.length - 1];
+  drawGrid(g, pad, pw, ph, xMin, xMax, yMin, yMax, xUnit, 'V', false);
+
+  allNames.forEach((name, idx) => {
+    if (hiddenSigs.has(name)) return;
+    const st = LINE_STYLES[idx % LINE_STYLES.length], arr = p.traces[name];
+    g.strokeStyle = st.color; g.lineWidth = 1.65 * dpr; g.setLineDash(st.dash.map(d => d * dpr));
+    g.beginPath();
+    for (let i = 0; i < xs.length; i++) {
+      const x = pad.l + ((xs[i] - xMin) / (xMax - xMin || 1)) * pw;
+      const y = pad.t + ((yMax - arr[i]) / (yMax - yMin)) * ph;
+      if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+    }
+    g.stroke();
+  });
+  g.setLineDash([]);
+  updateCursorReadout(p, pad, pw, h, dpr, false);
+}
+
+function updateCursorReadout(p, pad, pw, h, dpr, isAc) {
+  const xs = isAc ? p.freq : p.kind === 'tran' ? p.time : p.sweep;
+  let k = xs.length - 1;
+  if (hoverX !== null) {
+    const frac = Math.max(0, Math.min(1, (hoverX * dpr - pad.l) / pw));
+    if (isAc) {
+      const target = Math.pow(10, Math.log10(xs[0]) + frac * Math.log10(xs[xs.length - 1] / xs[0]));
+      let best = Infinity;
+      for (let i = 0; i < xs.length; i++) { const d = Math.abs(xs[i] - target); if (d < best) { best = d; k = i; } }
+    } else k = Math.round(frac * (xs.length - 1));
+    const cx = isAc
+      ? pad.l + (Math.log10(xs[k] / xs[0]) / Math.log10(xs[xs.length - 1] / xs[0])) * pw
+      : pad.l + ((xs[k] - xs[0]) / (xs[xs.length - 1] - xs[0] || 1)) * pw;
+    ctx2d.strokeStyle = 'rgba(255,255,255,0.28)';
+    ctx2d.lineWidth = 1;
+    ctx2d.beginPath(); ctx2d.moveTo(cx, pad.t); ctx2d.lineTo(cx, h - pad.b); ctx2d.stroke();
+  }
+  const head = isAc ? `f = ${fmtEng(xs[k], 'Hz')}` : p.kind === 'tran' ? `t = ${fmtEng(xs[k], 's')}` : `${p.src} = ${fmtEng(xs[k], 'V')}`;
+  const lines = [head];
+  if (isAc) {
+    for (const n of Object.keys(p.magDb)) if (!hiddenSigs.has(n)) lines.push(`${n}: ${p.magDb[n][k].toFixed(2)} dB  ${p.phaseDeg[n][k].toFixed(1)}°`);
+  } else {
+    for (const n of Object.keys(p.traces)) if (n.startsWith('v(') && !hiddenSigs.has(n)) lines.push(`${n}: ${fmtEng(p.traces[n][k], 'V')}`);
+  }
+  readoutEl.textContent = lines.join('\n');
+}
+
+function runDeck() {
+  stopMonteCarlo();
+  const t0 = performance.now();
+  try {
+    currentRes = simulate(deckEl.value);
+    const ms = performance.now() - t0;
+    const p = currentRes.primary;
+    hiddenSigs.clear();
+    const sigNames = p.kind === 'ac' ? Object.keys(p.magDb) : p.traces ? Object.keys(p.traces).filter(n => n.startsWith('v(')) : [];
+    // Hide ground/virtual 0.01-ohm helper node ac_n only if >3 signals; keep clean default
+    renderSignalChips(sigNames);
+    renderOpTable(p.op || currentRes.op?.values);
+    ledgerEl.innerHTML = `SEL symbolic Jacobians · max |KCL|: <b>${(p.worstKcl ?? 0).toExponential(2)} A</b> · ${ms.toFixed(1)} ms`;
+    drawDeckPlot();
+  } catch (err) {
+    ledgerEl.innerHTML = `<b style="color:#fff">ERROR:</b> ${err.message}`;
+  }
+}
+
+// ---- WebGPU 2,048-circuit Monte Carlo Phosphor Density Cloud (compiled from sel/ensemble.sel) ------------------
+function stopMonteCarlo() {
+  mcActive = false;
+  mcBtn.classList.remove('active');
+  mcPresetEl.style.display = 'none';
+  if (mcAnim) { cancelAnimationFrame(mcAnim); mcAnim = 0; }
+}
+
+async function startMonteCarlo() {
+  stopMonteCarlo();
+  mcActive = true;
+  mcBtn.classList.add('active');
+  mcPresetEl.style.display = '';
+  signalsEl.innerHTML = '<span style="color:#bbb">WebGPU WGSL compiled from sel/devices.sel + sel/ensemble.sel · 2,048 parallel nonlinear RLC-diode circuits · white = v2(t) rectified cloud, grey = v1(t) tank cloud</span>';
+
+  const device = await openDevice().catch(() => null);
+  if (!device) {
+    ledgerEl.innerHTML = '<b>WebGPU unavailable in this browser</b> (use DECK MNA or a WebGPU browser)';
+    return;
+  }
+  const runName = mcPresetEl.value;
+  const run = await openRun(device, 'live/' + runName);
+  const {M, steps, dt} = run.meta;
+  const {w, h, dpr} = resizeCanvas();
+  const pad = {l: 72 * dpr, r: 22 * dpr, t: 22 * dpr, b: 34 * dpr};
+  const pw = Math.max(10, w - pad.l - pad.r), ph = Math.max(10, h - pad.t - pad.b);
+  const yMin = -8.5, yMax = 8.5, tMax = steps * dt;
+
+  // Floating-point phosphor accumulation buffers (v2 rectified output & v1 tank)
+  const lightV2 = new Float32Array(w * h);
+  const lightV1 = new Float32Array(w * h);
+  const img = ctx2d.createImageData(w, h);
+  let prevV1 = null, prevV2 = null;
+
+  function splatSegment(buf, x0, y0, x1, y1) {
+    const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0)));
+    for (let s = 0; s <= n; s++) {
+      const a = s / n;
+      const xi = Math.round(x0 + (x1 - x0) * a), yi = Math.round(y0 + (y1 - y0) * a);
+      if (xi >= pad.l && xi < pad.l + pw && yi >= pad.t && yi < pad.t + ph) {
+        buf[yi * w + xi] += 1.0;
+      }
+    }
+  }
+
+  function renderPhosphor() {
+    // Exact logarithmic compression from owavefront/viewer/index.html, in pure monochrome
+    const d = img.data;
+    const norm2 = Math.log(1 + 0.45 * 90), norm1 = Math.log(1 + 0.35 * 90);
+    for (let i = 0, p = 0; i < w * h; i++, p += 4) {
+      const b2 = Math.min(1, Math.log(1 + 0.45 * lightV2[i]) / norm2);
+      const b1 = Math.min(1, Math.log(1 + 0.35 * lightV1[i]) / norm1) * 0.42;
+      const lum = Math.min(255, Math.round(Math.min(1, b2 + b1) * 255));
+      d[p] = lum; d[p + 1] = lum; d[p + 2] = lum; d[p + 3] = 255;
+    }
+    ctx2d.putImageData(img, 0, 0);
+    drawGrid(ctx2d, pad, pw, ph, 0, tMax, yMin, yMax, 's', 'V', false);
+  }
+
+  const CHUNK = 4;
+  async function tick() {
+    if (!mcActive) return;
+    if (run.step >= steps) return;
+    const tPrev = run.step * dt;
+    const nStep = Math.min(CHUNK, steps - run.step);
+    await run.advance(nStep);
+    if (!mcActive) return;
+    const q = await run.read(run.input.q);
+    const tNow = run.step * dt;
+    const x0 = pad.l + (tPrev / tMax) * pw, x1 = pad.l + (tNow / tMax) * pw;
+    const v1Now = q.subarray(0, M), v2Now = q.subarray(2 * M, 3 * M);
+    if (prevV1) {
+      for (let m = 0; m < M; m++) {
+        const y1a = pad.t + ((yMax - prevV1[m]) / (yMax - yMin)) * ph;
+        const y1b = pad.t + ((yMax - v1Now[m]) / (yMax - yMin)) * ph;
+        const y2a = pad.t + ((yMax - prevV2[m]) / (yMax - yMin)) * ph;
+        const y2b = pad.t + ((yMax - v2Now[m]) / (yMax - yMin)) * ph;
+        splatSegment(lightV1, x0, y1a, x1, y1b);
+        splatSegment(lightV2, x0, y2a, x1, y2b);
+      }
+    }
+    prevV1 = Float32Array.from(v1Now);
+    prevV2 = Float32Array.from(v2Now);
+    renderPhosphor();
+    let meanV2 = 0, minV2 = Infinity, maxV2 = -Infinity;
+    for (let m = 0; m < M; m++) { meanV2 += v2Now[m]; minV2 = Math.min(minV2, v2Now[m]); maxV2 = Math.max(maxV2, v2Now[m]); }
+    meanV2 /= M;
+    ledgerEl.innerHTML = `WebGPU .sel (${M}x) · step ${run.step}/${steps} · KCL RMS worst: <b>${run.worst.toExponential(2)} A</b>`;
+    readoutEl.textContent = `${runName} (M = ${M})\nt = ${fmtEng(tNow, 's')}\nv2 mean = ${meanV2.toFixed(3)} V\nv2 spread = [${minV2.toFixed(2)}, ${maxV2.toFixed(2)}] V`;
+    if (run.step < steps) mcAnim = requestAnimationFrame(tick);
+  }
+  tick();
+}
+
+presetEl.onchange = () => { deckEl.value = PRESETS[presetEl.value]; runDeck(); };
+runBtn.onclick = runDeck;
+mcBtn.onclick = () => { if (mcActive) runDeck(); else startMonteCarlo(); };
+mcPresetEl.onchange = () => { if (mcActive) startMonteCarlo(); };
+deckEl.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); runDeck(); } });
+canvas.addEventListener('mousemove', e => {
+  if (mcActive) return;
+  hoverX = e.offsetX;
+  drawDeckPlot();
+});
+canvas.addEventListener('mouseleave', () => { if (!mcActive) { hoverX = null; drawDeckPlot(); } });
+window.addEventListener('resize', () => { if (!mcActive) drawDeckPlot(); });
+
+deckEl.value = PRESETS.bridge;
+const urlMode = new URLSearchParams(location.search).get('mode');
+if (urlMode === 'mc') startMonteCarlo();
+else runDeck();
+</script>
+</html>

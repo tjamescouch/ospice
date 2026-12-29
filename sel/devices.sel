@@ -1,0 +1,58 @@
+-- Nonlinear semiconductor constitutive laws in Selection Calculus (.sel).
+-- Every conductance, transconductance, and dynamic capacitance used in Modified
+-- Nodal Analysis is differentiated symbolically here ('[...]); no partial derivative
+-- is written by hand.
+
+-- C^1 exponential with tangent linearisation above u = 35 (exact e^u and derivative e^u
+-- for all u < 35; finite positive slope above 35 during Newton-Raphson trial steps).
+lim_exp(u) = exp(min(u, 35.0)) * (1.0 + max(0.0, u - 35.0))
+
+-- 1. Shockley PN diode: current I_d(v), symbolic conductance g_d = dI_d/dv,
+--    charge Q_d(v) (transit-time diffusion + depletion junction), symbolic capacitance C_d = dQ_d/dv.
+diode_i(v, Is, nVt, gmin) = Is * (lim_exp(v / nVt) - 1.0) + gmin * v
+diode_g(v, Is, nVt, gmin) = '[v] diode_i(v, Is, nVt, gmin)
+
+-- Depletion charge with C^1 tangent continuation above 0.5 * phi0 (SPICE FC = 0.5):
+-- below 0.5 * phi0: Q = 2 * cj0 * phi0 * (1 - sqrt(1 - v / phi0)), so dQ/dv = cj0 / sqrt(1 - v / phi0).
+diode_q_dep(v, cj0, phi0) =
+  2.0 * cj0 * phi0 * (1.0 - s_clamped) + (cj0 / s_half) * dv_hi * (1.0 + 0.5 * dv_hi / phi0)
+  where v_lo      = min(v, 0.5 * phi0)
+        dv_hi     = max(0.0, v - 0.5 * phi0)
+        s_clamped = sqrt(1.0 - v_lo / phi0)
+        s_half    = sqrt(1.0 - 0.5 * phi0 / phi0)
+
+diode_q(v, Is, nVt, tt, cj0, phi0) = tt * Is * (lim_exp(v / nVt) - 1.0) + diode_q_dep(v, cj0, phi0)
+diode_c(v, Is, nVt, tt, cj0, phi0) = '[v] diode_q(v, Is, nVt, tt, cj0, phi0)
+
+-- 2. Shichman-Hodges (SPICE Level-1) MOSFET: symmetric under drain-source reversal (vds < 0).
+--    Caller passes pol * V_gs, pol * V_ds (pol = +1 NMOS, -1 PMOS).
+mos_fwd(vgst, vds_pos, kp, lam) =
+  (vgst > 0.0) * (
+    (vds_pos < vgst)  * kp * (vgst * vds_pos - 0.5 * vds_pos * vds_pos) * (1.0 + lam * vds_pos) +
+    (vds_pos >= vgst) * 0.5 * kp * vgst * vgst * (1.0 + lam * vds_pos)
+  )
+
+mos_ids(vgs, vds, vt, kp, lam, gmin) =
+  (vds >= 0.0) * mos_fwd(vgs - vt, max(0.0, vds), kp, lam) -
+  (vds <  0.0) * mos_fwd(vgs - vds - vt, max(0.0, -vds), kp, lam) +
+  gmin * vds
+
+mos_gm(vgs, vds, vt, kp, lam, gmin)  = '[vgs] mos_ids(vgs, vds, vt, kp, lam, gmin)
+mos_gds(vgs, vds, vt, kp, lam, gmin) = '[vds] mos_ids(vgs, vds, vt, kp, lam, gmin)
+
+-- 3. Ebers-Moll BJT (transport form) with Early effect (1 + (v_be - v_bc) * invVa).
+--    Caller passes pol * V_be, pol * V_bc (pol = +1 NPN, -1 PNP).
+bjt_if(vbe, Is, Vt) = Is * (lim_exp(vbe / Vt) - 1.0)
+bjt_ir(vbc, Is, Vt) = Is * (lim_exp(vbc / Vt) - 1.0)
+
+bjt_ic(vbe, vbc, Is, bf, br, Vt, invVa, gmin) =
+  (bjt_if(vbe, Is, Vt) - bjt_ir(vbc, Is, Vt)) * max(0.2, 1.0 + (vbe - vbc) * invVa) -
+  bjt_ir(vbc, Is, Vt) / br + gmin * (vbe - vbc)
+
+bjt_ib(vbe, vbc, Is, bf, br, Vt, invVa, gmin) =
+  bjt_if(vbe, Is, Vt) / bf + bjt_ir(vbc, Is, Vt) / br + gmin * (vbe + vbc)
+
+bjt_ic_be(vbe, vbc, Is, bf, br, Vt, invVa, gmin) = '[vbe] bjt_ic(vbe, vbc, Is, bf, br, Vt, invVa, gmin)
+bjt_ic_bc(vbe, vbc, Is, bf, br, Vt, invVa, gmin) = '[vbc] bjt_ic(vbe, vbc, Is, bf, br, Vt, invVa, gmin)
+bjt_ib_be(vbe, vbc, Is, bf, br, Vt, invVa, gmin) = '[vbe] bjt_ib(vbe, vbc, Is, bf, br, Vt, invVa, gmin)
+bjt_ib_bc(vbe, vbc, Is, bf, br, Vt, invVa, gmin) = '[vbc] bjt_ib(vbe, vbc, Is, bf, br, Vt, invVa, gmin)

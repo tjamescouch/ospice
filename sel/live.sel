@@ -1,0 +1,5 @@
+-- What the web page runs on WebGPU, compiled by sel2metal together with
+-- devices.sel and ensemble.sel. The page feeds `next` back as q each step.
+
+next = step_one(q)
+ledger = kcl_rms_fn(q, step_one(q))
