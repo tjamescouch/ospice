@@ -57,14 +57,14 @@ def parse_raw(blob: bytes) -> list[dict]:
         plots.append(dict(name=field("Plotname"), vars=names, data={n: table[:, i] for i, n in enumerate(names)}))
 
 
-def _batch(deck: str, raw: bool) -> tuple[bytes, str]:
+def _batch(deck: str, raw: bool, timeout: float = 120) -> tuple[bytes, str]:
     if NGSPICE is None:
         raise NgspiceError("ngspice is not on PATH (brew install ngspice / apt-get install ngspice)")
     with tempfile.TemporaryDirectory() as tmp:
         d = pathlib.Path(tmp)
         (d / "deck.cir").write_text(deck)
         cmd = [NGSPICE, "-b", *(["-r", "rawfile.raw"] if raw else []), "deck.cir"]
-        p = subprocess.run(cmd, cwd=d, capture_output=True, text=True, timeout=120)
+        p = subprocess.run(cmd, cwd=d, capture_output=True, text=True, timeout=timeout)
         log = p.stdout + p.stderr
         out = d / "rawfile.raw"
         if raw and (p.returncode != 0 or not out.exists()):

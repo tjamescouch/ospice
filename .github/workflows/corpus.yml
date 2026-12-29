@@ -1,0 +1,41 @@
+name: Corpus
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths: ["src/**", "viewer/*.mjs", "sel/**", "tests/corpus/**", "tests/ngspice_oracle.py", "tests/run_deck.mjs", ".github/workflows/corpus.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  corpus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: sudo apt-get update && sudo apt-get install -y ngspice
+      - run: pip install -r requirements.txt
+      - uses: actions/cache@v4
+        with:
+          path: .cache/corpus
+          key: corpus-${{ hashFiles('tests/corpus/manifest.json') }}
+          restore-keys: corpus-
+      - run: python tests/corpus/corpus.py --jobs 4 --report-md corpus.md --report-json corpus.json
+      - if: always()
+        run: cat corpus.md >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: corpus-report
+          path: |
+            corpus.md
+            corpus.json

@@ -1,0 +1,15 @@
+* Op-amp macromodel with a rail clamp, as a comparator with hysteresis
+VIN in 0 SIN(0 3 1k 0 0 -90)
+E1 x 0 p in 1e4
+R1 x y 1k
+C1 y 0 1n
+D1 y hi DX
+D2 lo y DX
+VH hi 0 5
+VL lo 0 -5
+E2 out 0 y 0 1
+RF out p 10k
+RG p 0 5k
+.model DX D(IS=1e-14 N=0.1)
+.tran 1u 3m
+.end

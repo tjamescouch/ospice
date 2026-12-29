@@ -1,0 +1,9 @@
+* A node held only by gigaohms: gmin must not show
+V1 a 0 1
+R1 a b 10g
+R2 b 0 10g
+D1 b c DX
+R3 c 0 1g
+.model DX D(IS=1e-16)
+.op
+.end

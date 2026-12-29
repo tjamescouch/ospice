@@ -1,0 +1,13 @@
+* Gear on a bridge rectifier with junction charge
+VIN a b SIN(0 17 50)
+RB b 0 1meg
+D1 a p DR
+D2 b p DR
+D3 0 a DR
+D4 0 b DR
+C1 p 0 470u
+RL p 0 100
+.model DR D(IS=1e-9 N=1.8 RS=0.05 CJO=50p TT=2u)
+.option method=gear
+.tran 50u 60m
+.end

@@ -1,0 +1,22 @@
+* The same op-amp with its loop open at signal frequencies, closed at DC by a large RL
+VDD vdd 0 1.8
+IB vdd bias 20u
+VIN inp 0 DC 0.9 AC 1
+M8 bias bias 0 0 NM W=10u L=1u
+M5 tail bias 0 0 NM W=20u L=1u
+M1 d1 fb tail 0 NM W=20u L=1u
+M2 d2 inp tail 0 NM W=20u L=1u
+M3 d1 d1 vdd vdd PM W=20u L=1u
+M4 d2 d1 vdd vdd PM W=20u L=1u
+M6 out d2 vdd vdd PM W=80u L=1u
+M7 out bias 0 0 NM W=40u L=1u
+CC d2 z 2p
+RZ z out 1k
+CL out 0 5p
+LFB out fb 1k
+CFB fb 0 1
+.model NM NMOS(LEVEL=1 VTO=0.45 KP=200u LAMBDA=0.05 GAMMA=0.4 PHI=0.7)
+.model PM PMOS(LEVEL=1 VTO=-0.45 KP=80u LAMBDA=0.08 GAMMA=0.4 PHI=0.7)
+.op
+.ac dec 10 10 1g
+.end

@@ -1,0 +1,27 @@
+* Twenty diodes in series, from far away
+V1 n0 0 15
+R1 n0 a0 100
+D0 a0 a1 DX
+D1 a1 a2 DX
+D2 a2 a3 DX
+D3 a3 a4 DX
+D4 a4 a5 DX
+D5 a5 a6 DX
+D6 a6 a7 DX
+D7 a7 a8 DX
+D8 a8 a9 DX
+D9 a9 a10 DX
+D10 a10 a11 DX
+D11 a11 a12 DX
+D12 a12 a13 DX
+D13 a13 a14 DX
+D14 a14 a15 DX
+D15 a15 a16 DX
+D16 a16 a17 DX
+D17 a17 a18 DX
+D18 a18 a19 DX
+D19 a19 0 DX
+.model DX D(IS=1e-14)
+.op
+.dc V1 0 20 0.5
+.end

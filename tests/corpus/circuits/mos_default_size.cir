@@ -1,0 +1,7 @@
+* A MOSFET with no W and L
+VDS d 0 1.8
+VGS g 0 1
+M1 d g 0 0 NM
+.model NM NMOS(LEVEL=1 VTO=0.45 KP=200u)
+.op
+.end

@@ -1,0 +1,358 @@
+{
+ "analog-course/classb2": {
+  "python": "crash",
+  "browser": "refused"
+ },
+ "analog-course/classc-ac": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "analog-course/classd": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "analog-course/classe": {
+  "python": "refused",
+  "browser": "refused"
+ },
+ "analog-course/classf2": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "analog-course/classg1": {
+  "python": "crash",
+  "browser": "refused"
+ },
+ "analog-course/klassea": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "analog-course/verschilversterker": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "buck-converter/buck-open-loop": {
+  "python": "refused",
+  "browser": "refused"
+ },
+ "circuit-lab/bjt-ce-amp": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "circuit-lab/cmos-inverter": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "circuit-lab/opamp-lowpass": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "circuit-lab/rectifier-halfwave": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "kicad-examples/ex1-trans-amp": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "learning-ngspice/01-amp-op-inversor": {
+  "python": "refused",
+  "browser": "refused"
+ },
+ "learning-ngspice/01-dac-adc-sample-hold": {
+  "python": "wrong",
+  "browser": "refused"
+ },
+ "learning-ngspice/01-sallen-key-passa-baixa-passa-alta": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "learning-ngspice/02-filtro-passa-banda-notch": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "learning-ngspice/02-filtro-passa-banda-notch-v2": {
+  "python": "unsolved",
+  "browser": "unsolved"
+ },
+ "learning-ngspice/04-amp-op-integrador": {
+  "python": "refused",
+  "browser": "refused"
+ },
+ "learning-ngspice/multivibrador-astavel-bc548": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "learning-ngspice/somador-4bits-digital": {
+  "python": "wrong",
+  "browser": "refused"
+ },
+ "lm358-detector/lm358-emf-detector": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "lt3010-supply/p5v-op": {
+  "python": "refused",
+  "browser": "refused"
+ },
+ "lt3010-supply/p5v-psrr": {
+  "python": "refused",
+  "browser": "refused"
+ },
+ "mic-amp/tb-mic-amp-1pole": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "mirch/family": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "mirch/mirror": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "mirch/nested": {
+  "python": "refused",
+  "browser": "refused"
+ },
+ "mirch/nodeset": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "mirch/ota": {
+  "python": "unsolved",
+  "browser": "unsolved"
+ },
+ "mirch/three": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "motor-control/antiwindup": {
+  "python": "wrong",
+  "browser": "refused"
+ },
+ "motor-control/linear": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "motor-control/saturated": {
+  "python": "wrong",
+  "browser": "refused"
+ },
+ "ngspice-lib/test-hysteresis": {
+  "python": "refused",
+  "browser": "refused"
+ },
+ "ngspice-lib/test-imosfet": {
+  "python": "refused",
+  "browser": "refused"
+ },
+ "ngspice-lib/test-pid-transient": {
+  "python": "refused",
+  "browser": "refused"
+ },
+ "ngspice-lib/test-wattmeter": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "opa365-sallen-key/fig86-ac-ideal": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "opa365-sallen-key/fig86-tran": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "own/bjt-area": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "own/bjt-base-push": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "own/bjt-gummel": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "own/bjt-hot": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "own/bjt-saturated-switch": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "own/gear-buck": {
+  "python": "wrong",
+  "browser": "refused"
+ },
+ "own/gear-rectifier": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "own/gear-rlc": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "own/gear-stiff": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "own/mos-body-pmos": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "own/mos-bulk-diode": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "own/mos-default-size": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "own/mos-output": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "own/mos-oxide": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "own/mos-ring": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "own/opamp-buffer": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "own/opamp-inverting": {
+  "python": "unsolved|wrong",
+  "browser": "unsolved"
+ },
+ "own/opamp-macro-schmitt": {
+  "python": "unsolved",
+  "browser": "unsolved"
+ },
+ "own/opamp-open-loop": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "own/opamp-unity-5v": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "own/tol-diode-chain": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "own/tol-floating-high-z": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "own/tol-long-settle": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "own/tol-small-step": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "own/tol-wide-range": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "python-ngspice/leddrop": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "python-ngspice/vdub": {
+  "python": "timeout",
+  "browser": "wrong"
+ },
+ "python-ngspice/vdubmult": {
+  "python": "timeout",
+  "browser": "wrong"
+ },
+ "python-ngspice/vdubtry": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "spice-pedals/toronto": {
+  "python": "unsolved",
+  "browser": "unsolved"
+ },
+ "spiceanalyst/hier": {
+  "python": "wrong",
+  "browser": "wrong"
+ },
+ "spicenn/cell-char": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "spicenn/nmos-cell": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "spicenn/relax1": {
+  "python": "refused",
+  "browser": "refused"
+ },
+ "spicenn/xor-circuit": {
+  "python": "unsolved",
+  "browser": "unsolved"
+ },
+ "spicesharp/active-anti-alias-filter": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "spicesharp/bjt-audio-preamplifier": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "spicesharp/ideal-diode-power-or": {
+  "python": "refused",
+  "browser": "refused"
+ },
+ "spicesharp/loaded-voltage-divider": {
+  "python": "refused",
+  "browser": "refused"
+ },
+ "spicesharp/pwm-dac": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "spicesharp/rc-sensor-input-filter": {
+  "python": "refused",
+  "browser": "refused"
+ },
+ "spicesharp/tube-300b-set-hifi-amplifier": {
+  "python": "refused",
+  "browser": "refused"
+ },
+ "spicesharp/tube-guitar-overdrive-preamp": {
+  "python": "refused",
+  "browser": "refused"
+ },
+ "spicesharp/tube-riaa-phono-preamp": {
+  "python": "refused",
+  "browser": "refused"
+ },
+ "uqspice/emi-filter": {
+  "python": "ok",
+  "browser": "ok"
+ },
+ "voltwick/bjt-amplifier": {
+  "python": "refused",
+  "browser": "refused"
+ },
+ "voltwick/cmos-inverter": {
+  "python": "refused",
+  "browser": "refused"
+ },
+ "voltwick/ring-oscillator": {
+  "python": "crash",
+  "browser": "refused"
+ }
+}

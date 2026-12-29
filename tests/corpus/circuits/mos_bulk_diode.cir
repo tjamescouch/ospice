@@ -1,0 +1,9 @@
+* The bulk diode of a MOSFET, forward biased
+VS s 0 0
+VB b 0 1
+RB b bb 1k
+M1 d 0 s bb NM W=10u L=1u
+RD d 0 1k
+.model NM NMOS(LEVEL=1 VTO=0.7 KP=100u IS=1e-14)
+.op
+.end

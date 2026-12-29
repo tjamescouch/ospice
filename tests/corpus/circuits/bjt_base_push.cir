@@ -1,0 +1,15 @@
+* 2N3904 with the vendor's full card: RBM, XTF, XTB and XCJC included
+VCC vcc 0 10
+VIN in 0 AC 1 SIN(0 5m 100k)
+C1 in b 1u
+R1 vcc b 47k
+R2 b 0 10k
+RC vcc c 2.2k
+RE e 0 470
+CE e 0 10u
+Q1 c b e Q3904
+.model Q3904 NPN(IS=6.734f XTI=3 EG=1.11 VAF=74.03 BF=416.4 NE=1.259 ISE=6.734f IKF=66.78m XTB=1.5 BR=.7371 NC=2 ISC=0 IKR=0 RC=1 CJC=3.638p MJC=.3085 VJC=.75 FC=.5 CJE=4.493p MJE=.2593 VJE=.75 TR=239.5n TF=301.2p ITF=.4 VTF=4 XTF=2 RB=10)
+.op
+.ac dec 10 100 100meg
+.tran 100n 30u
+.end

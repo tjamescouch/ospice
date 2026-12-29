@@ -1,0 +1,8 @@
+* Level 1 NMOS, output curves
+VDS d 0 1.8
+VGS g 0 1
+M1 d g 0 0 NM W=10u L=1u
+.model NM NMOS(LEVEL=1 VTO=0.45 KP=200u LAMBDA=0.05 GAMMA=0.4 PHI=0.7)
+.op
+.dc VDS 0 1.8 0.05
+.end
