@@ -13,7 +13,7 @@ browser-native analog spice circuit simulator and monochrome crt oscilloscope wh
 ## behaviors
 
 - [netlist-to-trace](behaviors/netlist-to-trace.md) - editing a schematic or netlist, solving analyses, and probing live waveforms
-- [differential-verification](behaviors/differential-verification.md) - holding reference and browser solvers against closed-form theory and ngspice
+- [differential-verification](behaviors/differential-verification.md) - holding reference and browser solvers against closed-form theory, ngspice, and iverilog
 
 ## constraints
 
