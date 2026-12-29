@@ -528,8 +528,7 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
       const dv = vNode(x, n1) - vNode(x, n2), qNow = cval * dv;
       state[`q:${key}`] = qNow;
       if (tranCtx) {
-        const ag0 = tranCtx.ag0, qPrev = tranCtx.prev[`q:${key}`] ?? qNow, icPrev = tranCtx.prev[`i:${key}`] ?? 0;
-        const icNow = ag0 * (qNow - qPrev) - (tranCtx.method === 'trap' ? icPrev : 0);
+        const ag0 = tranCtx.ag0, icNow = ag0 * qNow + tranCtx.hist[`q:${key}`];
         state[`i:${key}`] = icNow; addI(n1, n2, icNow); stampG(n1, n2, ag0 * cval);
       } else state[`i:${key}`] = 0;
     };
@@ -538,8 +537,7 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
     const stampCharge = (key, n1, n2, qNow, caps) => {
       state[`q:${key}`] = qNow; state[`i:${key}`] = 0;
       if (!tranCtx) return;
-      const ag0 = tranCtx.ag0, iPrev = tranCtx.prev[`i:${key}`] ?? 0;
-      const iNow = ag0 * (qNow - (tranCtx.prev[`q:${key}`] ?? qNow)) - (tranCtx.method === 'trap' ? iPrev : 0);
+      const ag0 = tranCtx.ag0, iNow = ag0 * qNow + tranCtx.hist[`q:${key}`];
       state[`i:${key}`] = iNow; addI(n1, n2, iNow);
       for (const [c1, c2, cap] of caps) stampGm(J, n1, n2, c1, c2, ag0 * cap);
     };
@@ -608,9 +606,8 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
         if (i1 >= 0) { f[i1] += il; J[i1 * dim + bi] += 1; J[bi * dim + i1] += 1; }
         if (i2 >= 0) { f[i2] -= il; J[i2 * dim + bi] -= 1; J[bi * dim + i2] -= 1; }
         if (tranCtx) {
-          const ag0 = tranCtx.ag0, phiPrev = tranCtx.prev[`phi:${el.name}`] ?? phiNow, vlPrev = tranCtx.prev[`v:${el.name}`] ?? 0;
-          f[bi] += dv - (ag0 * (phiNow - phiPrev) - (tranCtx.method === 'trap' ? vlPrev : 0));
-          J[bi * dim + bi] -= ag0 * el.val;
+          f[bi] += dv - (tranCtx.ag0 * phiNow + tranCtx.hist[`phi:${el.name}`]);
+          J[bi * dim + bi] -= tranCtx.ag0 * el.val;
         } else f[bi] += dv;
       } else if (k === 'D') {
         const [Is, nVt, tt, cj0, phi0, mj, bv, ibv, hasBv] = diodeParams(el.model);
@@ -762,12 +759,13 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
   // .tran with step control by local truncation error; see run_tran in ospice.py.
   function runTran(tstep, tstop) {
     const n = Math.max(1, Math.ceil(tstop / tstep - 1e-9)), dt = tstop / n, tiny = 1e-9 * dt, hMin = 1e-6 * dt;
-    const fixed = deck.options.step === 'fixed', hMax = fixed ? dt : Math.max(dt, tstop / 50);
+    const fixed = deck.options.step === 'fixed', gear = deck.options.method === 'gear', hMax = fixed ? dt : Math.max(dt, tstop / 50);
     const labels = [...nodes.map(k => `v(${k})`), ...branchElems.map(e => `i(${e.name})`)];
     const time = Float64Array.from({length: n + 1}, (_, k) => k * dt), out = labels.map(() => new Float64Array(n + 1));
     let {x, state, kclErr: worst} = solveNR(null, 0, null, null, !!deck.ic && Object.keys(deck.ic).length > 0);
     x.forEach((v, i) => { out[i][0] = v; });
     const qKeys = Object.keys(state).filter(k => k.startsWith('q:') || k.startsWith('phi:'));
+    const rateKeys = qKeys.map(k => k.startsWith('phi:') ? `v:${k.slice(4)}` : `i:${k.slice(2)}`);      // dq/dt, dphi/dt
     const qMax = qKeys.map(k => Math.max(Q_FLOOR, Math.abs(state[k])));
     const xMax = labels.map((_, i) => Math.max(i < nNodes ? 1e-6 : 1e-9, Math.abs(x[i])));
     const marks = [...new Set(deck.elements.flatMap(e => waveCorners(e.wave, tstop)))].sort((p, q) => p - q).filter((c, i, all) => c > tiny && c < tstop - tiny && (i === 0 || c - all[i - 1] > 0));
@@ -783,14 +781,23 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT) {
         const end = land && next <= n && next * dt < mark - tiny ? next * dt : mark;
         const left = end - t, hNow = h >= left - tiny ? left : fixed || h <= left / 2 ? h : left / 2, tNew = hNow === left ? end : t + hNow;
         const first = qs.length === 1;
+        // Every rule reads dq/dt = ag0 * q + hist.
+        const q1 = qs[qs.length - 1], q2 = qs[qs.length - 2], hPrev = first ? 0 : q1.t - q2.t, hist = {};
+        const ag0 = first ? 1 / hNow : gear ? (2 * hNow + hPrev) / (hNow * (hNow + hPrev)) : 2 / hNow;
+        qKeys.forEach((k, i) => {
+          hist[k] = first ? -ag0 * q1.y[i]
+            : gear ? hNow / (hPrev * (hNow + hPrev)) * q2.y[i] - (hNow + hPrev) / (hNow * hPrev) * q1.y[i]
+            : -ag0 * q1.y[i] - state[rateKeys[i]];
+        });
         let r = null;
-        try { r = solveNR(x, tNew, null, {method: first ? 'be' : 'trap', ag0: (first ? 1 : 2) / hNow, prev: state}, false); }
+        try { r = solveNR(x, tNew, null, {ag0, hist}, false); }
         catch (e) { if (fixed || hNow <= hMin) throw e; rejected++; h = hNow / 8; continue; }
         const qNew = qKeys.map(k => r.state[k]), xNew = r.x;
         // Largest error over its tolerance: charges by local truncation, outputs by interpolation.
         let errQ = 0, errX = 0;
         if (!fixed && qs.length >= 2) {
-          const ts = [...qs.map(p => p.t), tNew], c = qs.length === 2 ? (ts[1] - ts[0]) ** 2 : hNow ** 3 / 2;
+          const ts = [...qs.map(p => p.t), tNew], c = qs.length === 2 ? (ts[1] - ts[0]) ** 2
+            : gear ? (hNow * (hNow + hPrev)) ** 2 / (2 * hNow + hPrev) : hNow ** 3 / 2;
           for (let i = 0; i < qKeys.length; i++) {
             const d = dividedDiffs(ts, [...qs.map(p => p.y[i]), qNew[i]]);
             errQ = Math.max(errQ, c * Math.abs(d[d.length - 1]) / (TRAN_RELTOL * Math.max(qMax[i], Math.abs(qNew[i]))));
