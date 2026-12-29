@@ -1,20 +1,21 @@
-# Plan: ospice
+# Plan & Implementation Status: ospice
 
-Written 2026-12-28. Lists what is built on `feat/workbench-schematic-and-adjoint` and the exact remaining stages for handoff.
+Tracks what is built and verified on `main`, the departures recorded during stages 1–5, and what remains open.
 
-## Where things stand
+## Architecture Summary
 
 | Layer | Files | Verified Status |
 | --- | --- | --- |
-| SEL semiconductor laws & symbolic Jacobians | `sel/devices.sel` | 19 exported kernels (`diode_i_z`/`diode_g_z` Shockley + Zener `BV`/`IBV`, `diode_q`/`diode_c`, Level-1 `mos_*`, `jfet_*`, Ebers–Moll `bjt_*`) compiled via `sel2metal ir` into `viewer/devices.sel.mjs` |
+| SEL semiconductor laws & symbolic Jacobians | `sel/devices.sel` | Shockley + Zener `D` (`BV`/`IBV`, `CJO`/`TT`), Level-1 + body-effect `mos_*`, charge-conserving continuous-inversion `LEVEL=44` `ekv_*` (all 16 symbolic transcapacitances $C_{ij}$), `jfet_*`, and Gummel–Poon `bjt_*` lowered via `sel2metal ir` into `viewer/devices.sel.mjs` & `viewer/devices.wgsl.mjs` |
 | Variational DC co-content | `sel/cocontent.sel` | Millar's co-content `@[v: [N]] cocontent(v)` agrees with MNA `.op` to `< 1e-10 V` |
-| WebGPU 2,048-circuit ensemble | `sel/ensemble.sel`, `sel/live.sel`, `live.py` | Compiled to WGSL + execution plans via `sel2metal emit --target wgsl --plan` (`viewer/live/{rectifier,resonator,clipper}-mc`), checked against SEL float64 in `viewer/check.html` |
-| Python & Browser MNA + Adjoint Engine | `ospice.py`, `viewer/spice.mjs` | `R, C, L, K` (coupled inductors), `V, I` (`DC, AC, SIN, PULSE, PWL`), `E, G, F, H`, `D, M, J, Q`, `.subckt`/`.ends` + `X`, `.param`, `.ic`; `.op`, 1D & 2D `.dc`, `.ac`, `.tran`, `.noise`, `.sens`; Python-vs-Browser JS parity `< 1e-9` |
-| Monochrome Workbench & Auto-Schematic | `viewer/index.html`, `viewer/schematic.mjs` | Live IEEE SVG schematic with click-to-probe node voltage pills, `WAVE / BODE`, `FFT SPECTRUM` (THD%), `X–Y PHASE`, `NOISE & SENS`, `WEBGPU 2048x`, dual cursors A/B, zoom/pan, `#deck=` URLs, CSV export |
+| WebGPU Monte Carlo & `.mc` | `sel/ensemble.sel`, `sel/live.sel`, `src/live.py`, `viewer/mc.mjs`, `viewer/mckernel.mjs` | Per-deck WGSL Newton & complex-LU `.mc` yield histograms (`tests/test_mc.py`) plus precompiled 2,048-circuit transient ensembles (`viewer/live/`) |
+| Python & Browser MNA, Sparse LU, Adjoint & `.optimize` | `src/ospice.py`, `src/optimize.py`, `viewer/spice.mjs`, `viewer/sparse.mjs`, `viewer/optimize.mjs` | `R, C, L, K`, `V, I, E, G, F, H`, `D, M, J, Q`, `.subckt` + `X`, `.param`, `.ic`; `.op`, 1D/2D `.dc`, `.ac`, adaptive LTE Trapezoidal & Gear-2 `.tran`, `.noise` (thermal, shot, `1/f`), `.sens`, and L-BFGS-B `.optimize`; held to `ngspice` across 250 seeded decks |
+| Mixed-Signal Verilog Co-Simulation | `sel/buck.sel`, `src/buck.py`, `viewer/digital.mjs`, `viewer/owaveform.mjs` | `.digital`, `.a2d`, `.d2a` bridging analog MNA with `owaveform` 0.2.0 Verilog & `LUT4` synthesis (`tests/test_digital.py`) |
+| Accessible Point-to-Probe Schematic & CRT Oscilloscope | `viewer/index.html`, `viewer/schematic.mjs`, `viewer/layout.mjs`, `viewer/deckedit.mjs` | Bidirectional netlist ↔ schematic editor with full ARIA DOM tree, hover telemetry popover, live point-to-probe preview, and `10 × 8` CRT oscilloscope (`tests/test_schematic.py`) |
 
 ---
 
-## Remaining Work (Handoff Roadmap)
+## Completed Stages (Stages 1–5)
 
 ### 1. `ngspice` Differential Fuzz Corpus in CI (the oracle)
 `owaveform` holds every stage to Icarus Verilog 13.0; `ospice` should hold every analysis to `ngspice` in CI alongside `reference.py`.
@@ -57,3 +58,12 @@ Because `sel/devices.sel` and the MNA adjoint already exist, `ospice` can optimi
 - **5.2** Build an analog-digital bridge (`A2D` Schmitt-trigger / CMOS threshold ports and `D2A` finite-slew / $R_{\text{out}}$ drivers) connecting `owaveform`'s event-driven 4-state Verilog / LUT4 kernel to `ospice`'s continuous MNA solver so a `sel2rtl` digital controller can close the loop around an analog plant in one browser tab.
 - **Done when**: a `sel2rtl`-synthesized PWM digital buck controller drives an `ospice` $LC$ + MOSFET + diode power stage in closed loop in the browser and matches discrete-time reference traces.
   - **Status**: built, with `owaveform` 0.2.0 from npm. `sel/buck.sel` compiled by `sel2rtl` 0.5.4 regulates 12 V to 3.3 V through a 1 A load step (preset 14), and `tests/test_digital.py` runs it in headless Chrome too. Registers equal `sel2rtl`'s reference and Icarus Verilog at every clock; the output is within 25 mV (7 mV rms) of difference equations that share no code with it. `map=lut4` gives the same registers over the first 0.3 ms, but takes tens of seconds for the full 3 ms. Not tried on hardware.
+
+---
+
+## Open / Future Work
+
+1. **Adjoint `.tran` Sensitivity in `.optimize`**: `.op`, `.dc`, and `.ac` sizing targets use exact MNA transpose gradients, whereas `.tran` targets currently use central finite differences over fixed steps.
+2. **2,000+ Node Sparse LU Throughput**: Markowitz CSC LU (`viewer/sparse.mjs`) solves the 500-node mesh `.op` + 31-point `.ac` in ~22 ms (`< 50 ms` target met), while 2,000 nodes take ~220 ms.
+3. **Additional SPICE Primitives & Temperature Sweeps**: Transmission lines (`T`/`O`), `.temp` temperature dependence across semiconductor junctions, `.pz` pole-zero extraction, and Gummel–Poon `RBM`/`IRB`/`XTF`/`XCJC`.
+4. **Hardware GPU Timing Benchmarks**: Add reproducible GPU benchmark scripts characterizing `.mc` wall-clock scaling across discrete and Apple Silicon GPUs (separate from CI's software-Vulkan correctness check).

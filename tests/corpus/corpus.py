@@ -29,7 +29,7 @@ import numpy as np
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-sys.path[:0] = [str(ROOT), str(HERE.parent)]
+sys.path[:0] = [str(ROOT / "src"), str(ROOT), str(HERE.parent)]
 import ngspice_oracle
 import ospice
 

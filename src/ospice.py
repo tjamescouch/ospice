@@ -23,7 +23,7 @@ import jax.numpy as jnp
 import numpy as np
 import sel
 
-HERE = pathlib.Path(__file__).parent
+HERE = pathlib.Path(__file__).resolve().parent.parent
 DRIFT = 1e-5        # worst allowed nodal KCL imbalance (amperes)
 BOLTZMANN_K = 1.380649e-23
 Q_ELEM = 1.602176634e-19

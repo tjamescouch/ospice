@@ -38,23 +38,21 @@ button.active{border-color:#fff;color:#fff;background:#171717}
 .ledger b{color:#fff;font-weight:600}
 main{display:grid;grid-template-columns:430px 1fr;min-height:0}
 main.wide-schem{grid-template-columns:560px 1fr}
-#left{display:grid;grid-template-rows:1fr 250px;border-right:1px solid #1c1c1c;min-height:0;background:#020202}
-#left.schem-focus{grid-template-rows:160px 1fr}
+#left{display:grid;grid-template-rows:1fr 1.18fr;border-right:1px solid #1c1c1c;min-height:0;background:#020202}
+#left.schem-focus{grid-template-rows:140px 1fr}
 #editor-wrap{display:grid;grid-template-rows:26px 1fr;min-height:0}
 .pane-bar{display:flex;align-items:center;justify-content:space-between;padding:0 10px;border-bottom:1px solid #161616;background:#050505;color:#777;font-size:10.5px;letter-spacing:.8px}
-.pane-bar button{padding:1px 6px;font-size:10px;border-color:#222}
+.pane-bar button,.pane-bar select{padding:1px 6px;font-size:10px;border-color:#222}
 #deck{width:100%;height:100%;background:#020202;color:#e5e5e5;border:0;outline:0;resize:none;padding:11px 13px;font:11.5px/1.52 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;tab-size:2}
 #bottom-left{display:grid;grid-template-rows:26px 1fr;border-top:1px solid #1c1c1c;min-height:0;background:#000}
-#schem-pane{display:grid;grid-template-rows:22px 1fr;min-height:0;height:100%}
-#schem-tools{display:flex;gap:3px;align-items:center;padding:0 8px;overflow-x:auto;color:#666;font-size:10px}
-#schem-tools button{padding:0 6px;font-size:10px;border-color:#222;touch-action:none}
+#schem-pane{min-height:0;height:100%;position:relative}
 #schem-box{width:100%;height:100%;min-height:0;overflow:hidden;position:relative}
 #op-box,#opt-box{width:100%;height:100%;overflow:auto;padding:8px 12px;font-size:11px;color:#999;display:none}
 #op-box table,#opt-box table{width:100%;border-collapse:collapse;margin-bottom:10px}
 #op-box th,#opt-box th{text-align:left;color:#666;font-weight:500;padding:2px 0;border-bottom:1px solid #222}
 #op-box td,#opt-box td{padding:2px 4px 2px 0;border-bottom:1px solid #111}
 #op-box td.r,#opt-box td.r{text-align:right;color:#e5e5e5}
-#right{display:grid;grid-template-rows:32px 30px 1fr;background:#000;min-height:0}
+#right{display:grid;grid-template-rows:32px 28px 1fr;background:#000;min-height:0}
 #view-tabs{display:flex;align-items:center;gap:6px;padding:0 12px;border-bottom:1px solid #161616;background:#030303;overflow-x:auto}
 .vtab{background:transparent;border:1px solid transparent;color:#888;padding:2px 9px;font-size:11px;letter-spacing:.6px}
 .vtab:hover{color:#ddd;border-color:#262626}
@@ -63,11 +61,18 @@ main.wide-schem{grid-template-columns:560px 1fr}
 #signals{display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid #121212;overflow-x:auto;font-size:11px;color:#888}
 .sig-chip{display:inline-flex;align-items:center;gap:6px;padding:1px 8px;border:1px solid #282828;cursor:pointer;user-select:none;color:#d4d4d8;white-space:nowrap}
 .sig-chip.off{opacity:.32;border-color:#151515}
+.sig-chip.probed{border-color:#fff;color:#fff;background:#141416}
 .swatch{width:13px;height:2px;background:#fff;display:inline-block}
 .meas-pill{margin-left:auto;color:#a1a1aa;font-size:10.5px;white-space:nowrap}
-#stage{position:relative;min-height:0;background:#000}
+#stage{position:relative;min-height:0;background:#020203;margin:6px 8px;border:1px solid #1f1f22;border-radius:7px;box-shadow:inset 0 0 42px rgba(0,0,0,.92),0 0 0 1px #0a0a0b;overflow:hidden}
+#stage::after{content:"";position:absolute;inset:0;pointer-events:none;background:repeating-linear-gradient(0deg,rgba(255,255,255,.018) 0,rgba(255,255,255,.018) 1px,transparent 1px,transparent 3px),radial-gradient(ellipse at center,transparent 62%,rgba(0,0,0,.54) 100%)}
 canvas{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:crosshair}
-#readout{position:absolute;top:10px;right:14px;background:rgba(0,0,0,.86);border:1px solid #242424;padding:7px 10px;font-size:11px;color:#bbb;pointer-events:none;white-space:pre;line-height:1.45}
+#scope-topbar{position:absolute;top:7px;left:14px;right:14px;display:flex;align-items:center;gap:10px;font-size:10.5px;color:#a1a1aa;pointer-events:none;letter-spacing:.4px;z-index:2}
+#scope-topbar b{color:#fafafa;font-weight:600}
+.trig-badge{padding:1px 7px;border:1px solid #3f3f46;border-radius:2px;font-size:9.5px;letter-spacing:.8px;color:#d4d4d8;background:rgba(12,12,14,.88);pointer-events:auto;cursor:pointer;user-select:none}
+.trig-badge:hover{border-color:#fff;color:#fff}
+.trig-badge.armed{border-color:#e4e4e7;color:#000;background:#f4f4f5;font-weight:700}
+#readout{position:absolute;top:30px;right:14px;background:rgba(3,3,4,.86);border:1px solid #242428;padding:7px 10px;font-size:11px;color:#bbb;pointer-events:none;white-space:pre;line-height:1.45;z-index:2;border-radius:3px}
 footer{display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-top:1px solid #181818;background:#020202;color:#777;font-size:10.5px;white-space:nowrap;overflow:hidden}
 @media (max-width:920px){main{grid-template-columns:1fr;grid-template-rows:46vh 1fr}#left{border-right:0;border-bottom:1px solid #1c1c1c}}
 </style>
@@ -109,14 +114,19 @@ footer{display:flex;align-items:center;justify-content:space-between;padding:0 1
       </div>
       <div id="bottom-left">
         <div class="pane-bar">
-          <div style="display:flex;gap:4px">
+          <div style="display:flex;gap:4px;align-items:center">
             <button id="tabSchem" class="active">SCHEMATIC</button>
-            <button id="tabOp">DC .OP &amp; DEVICES</button>
+            <button id="tabOp">DC .OP</button>
             <button id="tabOpt" style="display:none">OPTIMIZE</button>
           </div>
-          <button id="expandSchemBtn" title="Toggle large schematic pane">EXPAND</button>
+          <div style="display:flex;gap:4px;align-items:center">
+            <select id="addPartSel" aria-label="Add component to schematic" title="Insert a component into the schematic (drag parts, drag pin-to-pin to wire, R rotate, F flip, G ground, Delete remove, ⌘Z undo)">
+              <option value="">+ PART</option>
+            </select>
+            <button id="expandSchemBtn" title="Toggle large schematic pane">EXPAND</button>
+          </div>
         </div>
-        <div id="schem-pane"><div id="schem-tools"></div><div id="schem-box" aria-label="Schematic"></div></div>
+        <div id="schem-pane"><div id="schem-box" role="region" aria-label="Interactive SPICE circuit schematic"></div></div>
         <div id="op-box"></div>
         <div id="opt-box"></div>
       </div>
@@ -142,9 +152,14 @@ footer{display:flex;align-items:center;justify-content:space-between;padding:0 1
         <span class="meas-pill" id="measPill"></span>
       </div>
       <div id="signals"></div>
-      <div id="stage">
-        <canvas id="plot"></canvas>
-        <div id="readout"></div>
+      <div id="stage" role="region" aria-label="CRT Oscilloscope Waveform Display">
+        <canvas id="plot" role="img" aria-label="Oscilloscope phosphor graticule and circuit waveforms"></canvas>
+        <div id="scope-topbar">
+          <span id="scopeScaleReadout">CH1 <b>AUTO</b> · TIME <b>AUTO</b></span>
+          <span id="scopeTrigBadge" class="trig-badge armed" role="button" tabindex="0" title="Click to cycle trigger slope (AUTO ↗ / AUTO ↘ / FREE) · Drag ◂T marker on right bezel to adjust trigger level">TRIG'D ↗</span>
+          <span id="sweepBtn" class="trig-badge" role="button" tabindex="0" title="Toggle real-time electron beam sweep">● SWEEP</span>
+        </div>
+        <div id="readout" aria-live="polite"></div>
       </div>
     </section>
   </main>
@@ -402,17 +417,72 @@ const mcPresetEl = document.querySelector('#mcPreset');
 const xyControls = document.querySelector('#xy-controls');
 const xyX = document.querySelector('#xyX');
 const xyY = document.querySelector('#xyY');
+const scopeScaleReadout = document.querySelector('#scopeScaleReadout');
+const scopeTrigBadge = document.querySelector('#scopeTrigBadge');
+const sweepBtn = document.querySelector('#sweepBtn');
+const addPartSel = document.querySelector('#addPartSel');
 const ctx2d = canvas.getContext('2d');
 
 let currentRes = null;
 let viewMode = 'wave'; // 'wave' | 'fft' | 'xy' | 'sens' | 'mc'
 let hiddenSigs = new Set();
+let hoverProbe = null; // live point-to-probe target while hovering/focusing schematic
+let userSoloActive = false;
 let hoverX = null;
 let cursorA = null, cursorB = null; // normalized [0, 1] x fraction
 let zoomRange = [0, 1];             // normalized [0, 1] window on x-axis
 let dragPan = null;
+let dragTrig = false;
 let mcAnim = 0;
-let mcWorker = null, mcResult = null, mcAgain = false; // the deck's own Monte Carlo, and whether RUN repeats it
+let mcWorker = null, mcResult = null, mcAgain = false;
+
+// ---- Hardware CRT Oscilloscope State (direct manipulation on glass: wheel=Time/div, Shift+wheel=Volts/div, drag ◂T=trigger) ----
+const SCOPE_X_DIVS = 10, SCOPE_Y_DIVS = 8;
+const V_STEPS = [1e-3,2e-3,5e-3,1e-2,2e-2,5e-2,0.1,0.2,0.5,1,2,5,10,20,50];
+const T_STEPS = [1e-11,2e-11,5e-11,1e-10,2e-10,5e-10,1e-9,2e-9,5e-9,1e-8,2e-8,5e-8,1e-7,2e-7,5e-7,1e-6,2e-6,5e-6,1e-5,2e-5,5e-5,1e-4,2e-4,5e-4,1e-3,2e-3,5e-3,1e-2,2e-2,5e-2,0.1];
+let crtEnabled = true;
+let vDivIdx = -1; // -1 = AUTO 1-2-5 snap
+let tDivIdx = -1; // -1 = AUTO 1-2-5 snap
+let trigSlope = 'rise'; // 'rise' | 'fall' | 'free'
+let trigFrac = 0.50;    // [0, 1] vertical trigger fraction, draggable via right-bezel ◂T marker
+let beamGain = 0.76;
+let liveSweepOn = false;
+let liveSweepPhase = 1.0;
+let sweepAnimId = 0;
+let lastSweepTs = 0;
+let lastScopeGeom = null; // {pad, pw, ph, yMin, yMax} for direct ◂T trigger dragging
+
+function snap125(rawStep, table) {
+  for (let i = 0; i < table.length; i++) if (table[i] >= rawStep * 0.98) return {val: table[i], idx: i};
+  return {val: table[table.length - 1], idx: table.length - 1};
+}
+
+function strokePhosphor(g, dpr, color, coreWidth, dash = [], alphaScale = 1.0) {
+  const gain = beamGain * alphaScale;
+  g.save();
+  g.lineJoin = 'round';
+  g.lineCap = 'round';
+  g.setLineDash(dash);
+  if (crtEnabled && gain > 0.22) {
+    g.strokeStyle = color;
+    g.globalAlpha = 0.14 * gain;
+    g.lineWidth = coreWidth * 4.4;
+    g.shadowColor = '#ffffff';
+    g.shadowBlur = 11 * gain * dpr;
+    g.stroke();
+    g.shadowBlur = 4 * gain * dpr;
+    g.globalAlpha = 0.34 * gain;
+    g.lineWidth = coreWidth * 2.1;
+    g.stroke();
+  }
+  g.shadowColor = crtEnabled ? '#ffffff' : 'transparent';
+  g.shadowBlur = crtEnabled ? 2.2 * gain * dpr : 0;
+  g.globalAlpha = Math.min(1, (0.65 + 0.35 * beamGain) * alphaScale);
+  g.strokeStyle = color;
+  g.lineWidth = coreWidth;
+  g.stroke();
+  g.restore();
+}
 
 function fmtEng(v, unit = '') {
   if (!Number.isFinite(v)) return 'NaN';
@@ -438,48 +508,96 @@ function renderOpAndDevices() {
     <table><tr><th>DEV</th><th style="text-align:right">I</th><th style="text-align:right">P</th><th style="text-align:right">SMALL-SIG</th></tr>${devRows}</table>`;
 }
 
-const HINT = 'Click plot: Cursor A · Shift+Click: Cursor B (Δt, 1/Δt, ΔV) · Wheel: Zoom X · Drag: Pan · Schematic: drag parts, drag pin to pin to wire, double-click a value';
-let ranText = null;                                       // the netlist that currentRes belongs to
+const HINT = 'Point at any wire, pin or part on the schematic to inspect & live-probe · Click to solo probe · Shift+Click to add channel · Scope: Wheel Time/div · Shift+Wheel Volts/div · Drag ◂T trigger';
+let ranText = null;
+
+function computeTraceStats() {
+  const p = currentRes?.primary;
+  if (!p) return null;
+  const stats = {};
+  if (p.traces) {
+    for (const [k, arr] of Object.entries(p.traces)) {
+      if (!arr?.length) continue;
+      let mn = Infinity, mx = -Infinity;
+      const s = p.kind === 'tran' ? Math.floor(arr.length * 0.15) : 0;
+      for (let i = s; i < arr.length; i++) { if (arr[i] < mn) mn = arr[i]; if (arr[i] > mx) mx = arr[i]; }
+      stats[k] = {min: mn, max: mx, vpp: mx - mn};
+    }
+  } else if (p.kind === 'ac' && p.magDb) {
+    for (const [k, db] of Object.entries(p.magDb)) {
+      let pk = -Infinity, fk = p.freq[0];
+      for (let i = 0; i < db.length; i++) if (db[i] > pk) { pk = db[i]; fk = p.freq[i]; }
+      stats[k] = {peakDb: pk, fPeak: fk};
+    }
+  }
+  return stats;
+}
+
+function applyProbeSelection(sigKey, additive = false) {
+  const all = activeTraceList(currentRes?.primary);
+  if (!all.includes(sigKey)) return;
+  if (viewMode === 'mc' || viewMode === 'sens') setViewMode('wave', false);
+  if (additive) {
+    if (hiddenSigs.has(sigKey)) hiddenSigs.delete(sigKey);
+    else if (all.filter(k => !hiddenSigs.has(k)).length > 1) hiddenSigs.add(sigKey);
+    userSoloActive = true;
+  } else {
+    const visible = all.filter(k => !hiddenSigs.has(k));
+    if (userSoloActive && visible.length === 1 && visible[0] === sigKey) {
+      // Clicking an already-soloed probe restores all default traces
+      hiddenSigs.clear();
+      if (currentRes?.primary?.traces && 'v(ac_n)' in currentRes.primary.traces) hiddenSigs.add('v(ac_n)');
+      userSoloActive = false;
+    } else {
+      hiddenSigs = new Set(all.filter(k => k !== sigKey));
+      userSoloActive = true;
+    }
+  }
+  vDivIdx = -1;
+  renderSignalChips(); refreshSchematic(); updateMeasurements(); drawCurrentView();
+}
+
 const schematic = new Schematic(schemBox, {
   edit(text, electrical) {
     const place = deckEl.scrollTop;
-    if (!electrical && ranText === deckEl.value) ranText = text;                // only comments changed
+    if (!electrical && ranText === deckEl.value) ranText = text;
     deckEl.value = text; deckEl.scrollTop = place;
     if (electrical) runDeck();
     if (electrical ? ranText !== text : true) refreshSchematic();
   },
   toggle(sigKey) {
-    if (hiddenSigs.has(sigKey)) hiddenSigs.delete(sigKey); else hiddenSigs.add(sigKey);
-    renderSignalChips(); refreshSchematic(); drawCurrentView();
+    applyProbeSelection(sigKey, false);
+  },
+  probe(target, {additive = false} = {}) {
+    const sigKey = target.kind === 'net' ? target.sig : (target.primaryNet ? `v(${target.primaryNet})` : null);
+    if (sigKey) applyProbeSelection(sigKey, additive);
+  },
+  hover(target) {
+    hoverProbe = target;
+    if (viewMode === 'wave') drawCurrentView();
   },
   say: msg => { statusHint.textContent = msg || HINT; },
 });
 statusHint.textContent = HINT;
-// Drawn from the netlist as it stands; voltages only while they belong to it.
+
 function refreshSchematic() {
   const text = deckEl.value, fresh = currentRes && ranText === text;
   let deck = currentRes?.deck;
-  if (!fresh) try { deck = parseDeck(text); } catch { return; }                  // half-typed
-  schematic.show(text, deck, fresh ? currentRes.op : null, hiddenSigs);
+  if (!fresh) try { deck = parseDeck(text); } catch { return; }
+  schematic.show(text, deck, fresh ? currentRes.op : null, hiddenSigs, fresh ? computeTraceStats() : null);
 }
-const tools = document.querySelector('#schem-tools');
+
 for (const kind of PALETTE) {
-  const b = document.createElement('button');
-  b.textContent = kind; b.title = `Add ${kind}: click, or drag onto the schematic`;
-  b.onpointerdown = e => b.setPointerCapture(e.pointerId);
-  b.onpointerup = e => {
-    const r = schemBox.getBoundingClientRect(), inside = e.clientX > r.left && e.clientX < r.right && e.clientY > r.top && e.clientY < r.bottom;
-    if (inside) { const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(schematic.svg.getScreenCTM().inverse()); schematic.add(kind, {x: p.x, y: p.y}); }
-    else if (document.elementFromPoint(e.clientX, e.clientY) === b) schematic.add(kind);
-  };
-  b.onclick = e => { if (e.detail === 0) schematic.add(kind); };                // from the keyboard
-  tools.append(b);
+  const opt = document.createElement('option');
+  opt.value = kind;
+  opt.textContent = `+ ${kind}`;
+  addPartSel.append(opt);
 }
-for (const [name, act, title] of [['GND', 'ground', 'Then click a pin to ground it (G)'], ['ROTATE', 'rotate', 'R'], ['FLIP', 'flip', 'F'], ['DELETE', 'remove', 'Part, wire or pin (Delete)'], ['UNDO', 'undo', '⌘Z in the schematic']]) {
-  const b = document.createElement('button');
-  b.textContent = name; b.title = title; b.onclick = () => schematic[act]();
-  tools.append(b);
-}
+addPartSel.onchange = () => {
+  if (!addPartSel.value) return;
+  schematic.add(addPartSel.value);
+  addPartSel.value = '';
+};
 
 function activeTraceList(p) {
   if (!p) return [];
@@ -510,17 +628,32 @@ function renderSignalChips() {
     return;
   }
   const names = activeTraceList(currentRes?.primary);
+  const visibleCount = names.filter(n => !hiddenSigs.has(n)).length;
+  if (userSoloActive && names.length > 1 && visibleCount < names.length) {
+    const allBtn = document.createElement('button');
+    allBtn.textContent = 'ALL';
+    allBtn.title = 'Show all circuit node traces';
+    allBtn.style.cssText = 'padding:1px 7px;font-size:10px;border-color:#3f3f46';
+    allBtn.onclick = () => {
+      hiddenSigs.clear();
+      if (currentRes?.primary?.traces && 'v(ac_n)' in currentRes.primary.traces) hiddenSigs.add('v(ac_n)');
+      userSoloActive = false; vDivIdx = -1;
+      renderSignalChips(); refreshSchematic(); updateMeasurements(); drawCurrentView();
+    };
+    signalsEl.appendChild(allBtn);
+  }
   names.forEach((name, idx) => {
     const st = LINE_STYLES[idx % LINE_STYLES.length];
     const chip = document.createElement('div');
-    chip.className = 'sig-chip' + (hiddenSigs.has(name) ? ' off' : '');
+    const isVis = !hiddenSigs.has(name);
+    chip.className = 'sig-chip' + (!isVis ? ' off' : (userSoloActive ? ' probed' : ''));
+    chip.setAttribute('role', 'button');
+    chip.tabIndex = 0;
+    chip.setAttribute('aria-pressed', String(isVis));
+    chip.title = 'Click to solo probe · Shift+Click to toggle channel';
     chip.innerHTML = `<span class="swatch" style="background:${st.color}"></span>${name}`;
-    chip.onclick = () => {
-      if (hiddenSigs.has(name)) hiddenSigs.delete(name); else hiddenSigs.add(name);
-      chip.classList.toggle('off');
-      refreshSchematic();
-      drawCurrentView();
-    };
+    chip.onclick = e => applyProbeSelection(name, e.shiftKey);
+    chip.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); applyProbeSelection(name, e.shiftKey); } };
     signalsEl.appendChild(chip);
   });
 }
@@ -567,32 +700,101 @@ function resizeCanvas() {
   return {w, h, dpr};
 }
 
-function drawGrid(g, pad, pw, ph, xMin, xMax, yMin, yMax, xUnit, yUnit, logX = false, logY = false) {
-  g.strokeStyle = '#141414';
+function drawGrid(g, pad, pw, ph, xMin, xMax, yMin, yMax, xUnit, yUnit, logX = false, logY = false, scopeMarkers = null) {
+  const dpr = window.devicePixelRatio || 1;
+  const isCrtLinear = crtEnabled && !logX && !logY;
+  const ny = isCrtLinear ? SCOPE_Y_DIVS : 5;
+  const nx = isCrtLinear ? SCOPE_X_DIVS : 6;
+
+  g.save();
+  if (isCrtLinear) {
+    // Inner CRT phosphor screen tint & etched graticule border
+    g.fillStyle = '#040506';
+    g.fillRect(pad.l, pad.t, pw, ph);
+  }
+  g.strokeStyle = isCrtLinear ? '#191b1f' : '#141414';
   g.lineWidth = 1;
-  g.fillStyle = '#666';
-  g.font = `${10.5 * (window.devicePixelRatio || 1)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-  const ny = 5;
+  g.fillStyle = '#686b72';
+  g.font = `${10 * dpr}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+
   for (let i = 0; i <= ny; i++) {
     const frac = i / ny, y = pad.t + frac * ph;
+    g.strokeStyle = (isCrtLinear && i === ny / 2) ? '#2c2f36' : (isCrtLinear ? '#17191d' : '#141414');
     g.beginPath(); g.moveTo(pad.l, y); g.lineTo(pad.l + pw, y); g.stroke();
-    const val = logY ? Math.pow(10, Math.log10(yMax) - frac * Math.log10(yMax / yMin)) : yMax - frac * (yMax - yMin);
-    g.textAlign = 'right'; g.textBaseline = 'middle';
-    g.fillText(yUnit === 'dB' ? val.toFixed(1) + ' dB' : yUnit === 'deg' ? val.toFixed(0) + '°' : fmtEng(val, yUnit), pad.l - 8, y);
+    if (!isCrtLinear || i % 2 === 0 || i === ny) {
+      const val = logY ? Math.pow(10, Math.log10(yMax) - frac * Math.log10(yMax / yMin)) : yMax - frac * (yMax - yMin);
+      g.textAlign = 'right'; g.textBaseline = 'middle';
+      g.fillText(yUnit === 'dB' ? val.toFixed(1) + ' dB' : yUnit === 'deg' ? val.toFixed(0) + '°' : fmtEng(val, yUnit), pad.l - 9 * dpr, y);
+    }
   }
-  const nx = 6;
   for (let i = 0; i <= nx; i++) {
     const frac = i / nx, x = pad.l + frac * pw;
+    g.strokeStyle = (isCrtLinear && i === nx / 2) ? '#2c2f36' : (isCrtLinear ? '#17191d' : '#141414');
     g.beginPath(); g.moveTo(x, pad.t); g.lineTo(x, pad.t + ph); g.stroke();
-    const val = logX ? Math.pow(10, Math.log10(xMin) + frac * Math.log10(xMax / xMin)) : xMin + frac * (xMax - xMin);
-    g.textAlign = 'center'; g.textBaseline = 'top';
-    g.fillText(fmtEng(val, xUnit), x, pad.t + ph + 7);
+    if (!isCrtLinear || i % 2 === 0 || i === nx) {
+      const val = logX ? Math.pow(10, Math.log10(xMin) + frac * Math.log10(xMax / xMin)) : xMin + frac * (xMax - xMin);
+      g.textAlign = 'center'; g.textBaseline = 'top';
+      g.fillText(fmtEng(val, xUnit), x, pad.t + ph + 7 * dpr);
+    }
   }
-  if (!logY && yMin < 0 && yMax > 0) {
-    const y0 = pad.t + ((yMax - 0) / (yMax - yMin)) * ph;
-    g.strokeStyle = '#262626';
+
+  if (isCrtLinear) {
+    // 0.2-div minor subdivisions along center horizontal & vertical crosshair axes (50 ticks X, 40 ticks Y)
+    const cx = pad.l + pw * 0.5, cy = pad.t + ph * 0.5, tick = 3.2 * dpr;
+    g.strokeStyle = '#3c4049';
+    g.beginPath();
+    for (let s = 1; s < nx * 5; s++) {
+      const x = pad.l + (s / (nx * 5)) * pw;
+      g.moveTo(x, cy - tick); g.lineTo(x, cy + tick);
+    }
+    for (let s = 1; s < ny * 5; s++) {
+      const y = pad.t + (s / (ny * 5)) * ph;
+      g.moveTo(cx - tick, y); g.lineTo(cx + tick, y);
+    }
+    g.stroke();
+
+    // 10% and 90% Tektronix-style rise-time calibration dotted guides
+    g.strokeStyle = 'rgba(255,255,255,0.08)';
+    g.setLineDash([2 * dpr, 5 * dpr]);
+    for (const f of [0.125, 0.875]) {
+      const y = pad.t + f * ph;
+      g.beginPath(); g.moveTo(pad.l, y); g.lineTo(pad.l + pw, y); g.stroke();
+    }
+    g.setLineDash([]);
+
+    // Outer etched CRT bezel frame
+    g.strokeStyle = '#2d3037';
+    g.strokeRect(pad.l, pad.t, pw, ph);
+  }
+
+  if (!logY && yMin <= 0 && yMax >= 0) {
+    const y0 = pad.t + ((yMax - 0) / (yMax - yMin || 1)) * ph;
+    g.strokeStyle = '#2a2d34';
     g.beginPath(); g.moveTo(pad.l, y0); g.lineTo(pad.l + pw, y0); g.stroke();
+    if (isCrtLinear) {
+      g.fillStyle = '#e4e4e7'; g.textAlign = 'right'; g.textBaseline = 'middle';
+      g.fillText('0▸', pad.l - 2 * dpr, y0);
+    }
   }
+
+  // Trigger level (T◂ on right bezel) & trigger time (▼ on top bezel) markers
+  if (isCrtLinear && scopeMarkers) {
+    if (Number.isFinite(scopeMarkers.trigLevel) && scopeMarkers.trigLevel >= yMin && scopeMarkers.trigLevel <= yMax) {
+      const yt = pad.t + ((yMax - scopeMarkers.trigLevel) / (yMax - yMin || 1)) * ph;
+      g.strokeStyle = 'rgba(244,244,245,0.22)';
+      g.setLineDash([3 * dpr, 4 * dpr]);
+      g.beginPath(); g.moveTo(pad.l, yt); g.lineTo(pad.l + pw, yt); g.stroke();
+      g.setLineDash([]);
+      g.fillStyle = '#f4f4f5'; g.textAlign = 'left'; g.textBaseline = 'middle';
+      g.fillText('◂T', pad.l + pw + 3 * dpr, yt);
+    }
+    if (Number.isFinite(scopeMarkers.trigX) && scopeMarkers.trigX >= xMin && scopeMarkers.trigX <= xMax) {
+      const xt = pad.l + ((scopeMarkers.trigX - xMin) / (xMax - xMin || 1)) * pw;
+      g.fillStyle = '#f4f4f5'; g.textAlign = 'center'; g.textBaseline = 'bottom';
+      g.fillText('▼', xt, pad.t - 1 * dpr);
+    }
+  }
+  g.restore();
 }
 
 function drawCursors(g, pad, pw, h, dpr, xAtFrac, valAtFrac, xUnit, yUnit) {
@@ -626,9 +828,11 @@ function drawCurrentView() {
   g.fillStyle = '#000';
   g.fillRect(0, 0, w, h);
 
-  const pad = {l: 80 * dpr, r: 24 * dpr, t: 20 * dpr, b: 32 * dpr};
+  const pad = {l: 82 * dpr, r: 28 * dpr, t: 28 * dpr, b: 32 * dpr};
   const pw = Math.max(10, w - pad.l - pad.r), ph = Math.max(10, h - pad.t - pad.b);
   const p = currentRes.primary;
+  if (scopeScaleReadout) scopeScaleReadout.style.display = viewMode === 'mc' ? 'none' : '';
+  if (scopeTrigBadge) scopeTrigBadge.style.display = (viewMode === 'wave' && p.kind === 'tran') ? '' : 'none';
 
   // ---- View 1: FFT Harmonic Spectrum ----
   if (viewMode === 'fft') {
@@ -645,16 +849,15 @@ function drawCurrentView() {
     drawGrid(g, pad, pw, ph, 0, fMax, dbMin, dbMax, 'Hz', 'dB');
     ffts.forEach((f, idx) => {
       const st = LINE_STYLES[idx % LINE_STYLES.length];
-      g.strokeStyle = st.color; g.lineWidth = 1.5 * dpr; g.setLineDash(st.dash.map(d => d * dpr));
       g.beginPath();
       for (let k = 0; k < f.freq.length && f.freq[k] <= fMax; k++) {
         const x = pad.l + (f.freq[k] / fMax) * pw;
         const y = pad.t + ((dbMax - Math.max(dbMin, Math.min(dbMax, f.magDb[k]))) / (dbMax - dbMin)) * ph;
         if (k === 0) g.moveTo(x, y); else g.lineTo(x, y);
       }
-      g.stroke();
+      strokePhosphor(g, dpr, st.color, 1.5 * dpr, st.dash.map(d => d * dpr));
     });
-    g.setLineDash([]);
+    if (scopeScaleReadout) scopeScaleReadout.innerHTML = `SPECTRUM <b>${fmtEng(fMax / SCOPE_X_DIVS, 'Hz')}/div</b> · <b>16.2 dB/div</b>`;
     readoutEl.textContent = ffts.map(f => `${f.name}: f0=${fmtEng(f.f0, 'Hz')} (${fmtEng(f.fundV, 'V')}) · THD=${f.thdPct.toFixed(2)}%`).join('\n');
     return;
   }
@@ -674,14 +877,21 @@ function drawCurrentView() {
     const mx = 0.08 * (xMax - xMin || 1), my = 0.08 * (yMax - yMin || 1);
     xMin -= mx; xMax += mx; yMin -= my; yMax += my;
     drawGrid(g, pad, pw, ph, xMin, xMax, yMin, yMax, 'V', 'V');
-    g.strokeStyle = '#fff'; g.lineWidth = 1.6 * dpr;
+    const endIdx = liveSweepOn ? Math.max(start + 2, Math.floor(start + (ax.length - start) * liveSweepPhase)) : ax.length;
     g.beginPath();
-    for (let i = start; i < ax.length; i++) {
+    for (let i = start; i < endIdx; i++) {
       const x = pad.l + ((ax[i] - xMin) / (xMax - xMin)) * pw;
       const y = pad.t + ((yMax - ay[i]) / (yMax - yMin)) * ph;
       if (i === start) g.moveTo(x, y); else g.lineTo(x, y);
     }
-    g.stroke();
+    strokePhosphor(g, dpr, '#ffffff', 1.65 * dpr);
+    if (liveSweepOn && endIdx > start) {
+      const bx = pad.l + ((ax[endIdx - 1] - xMin) / (xMax - xMin)) * pw;
+      const by = pad.t + ((yMax - ay[endIdx - 1]) / (yMax - yMin)) * ph;
+      g.save(); g.fillStyle = '#fff'; g.shadowColor = '#fff'; g.shadowBlur = 12 * dpr;
+      g.beginPath(); g.arc(bx, by, 3.2 * dpr, 0, Math.PI * 2); g.fill(); g.restore();
+    }
+    if (scopeScaleReadout) scopeScaleReadout.innerHTML = `X–Y LISSAJOUS · X(<b>${kx}</b>) <b>${fmtEng((xMax - xMin) / SCOPE_X_DIVS, 'V')}/div</b> · Y(<b>${ky}</b>) <b>${fmtEng((yMax - yMin) / SCOPE_Y_DIVS, 'V')}/div</b>`;
     readoutEl.textContent = `Phase Portrait\nX = ${kx}\nY = ${ky}`;
     return;
   }
@@ -750,25 +960,30 @@ function drawCurrentView() {
     g.save();
     g.beginPath(); g.rect(pad.l, pad.t, pw, h - pad.t - pad.b); g.clip();
     const xOf = f => pad.l + (Math.log10(f / f0) / Math.log10(f1 / f0)) * pw;
-    Object.keys(p.magDb).forEach((name, idx) => {
-      if (hiddenSigs.has(name)) return;
-      const st = LINE_STYLES[idx % LINE_STYLES.length];
-      g.strokeStyle = st.color; g.lineWidth = 1.65 * dpr; g.setLineDash(st.dash.map(d => d * dpr));
+    const hovSig = hoverProbe ? (hoverProbe.kind === 'net' ? hoverProbe.sig : (hoverProbe.primaryNet ? `v(${hoverProbe.primaryNet})` : null)) : null;
+    const drawBodeList = hovSig && (hovSig in p.magDb) && hiddenSigs.has(hovSig) ? [...Object.keys(p.magDb), '__hover__'] : Object.keys(p.magDb);
+    drawBodeList.forEach((rawName, idx) => {
+      const isGhost = rawName === '__hover__';
+      const name = isGhost ? hovSig : rawName;
+      if (!isGhost && hiddenSigs.has(name)) return;
+      const isHot = hovSig === name;
+      const dim = hovSig && !isHot ? 0.28 : 1.0;
+      const st = isHot ? {color: '#ffffff', dash: []} : LINE_STYLES[idx % LINE_STYLES.length], dash = st.dash.map(d => d * dpr);
       g.beginPath();
       for (let k = 0; k < p.freq.length; k++) {
         const x = xOf(p.freq[k]), y = pad.t + ((dbMax - p.magDb[name][k]) / (dbMax - dbMin)) * phHalf;
         if (k === 0) g.moveTo(x, y); else g.lineTo(x, y);
       }
-      g.stroke();
+      strokePhosphor(g, dpr, st.color, (isHot ? 2.15 : 1.65) * dpr, dash, dim);
       g.beginPath();
       for (let k = 0; k < p.freq.length; k++) {
         const x = xOf(p.freq[k]), y = pad2.t + ((180 - p.phaseDeg[name][k]) / 360) * phHalf;
         if (k === 0) g.moveTo(x, y); else g.lineTo(x, y);
       }
-      g.stroke();
+      strokePhosphor(g, dpr, st.color, (isHot ? 2.0 : 1.55) * dpr, dash, dim);
     });
     g.restore();
-    g.setLineDash([]);
+    if (scopeScaleReadout) scopeScaleReadout.innerHTML = `${hovSig ? `PROBE ▸ <b>${hovSig}</b> &nbsp;│&nbsp; ` : ''}AC BODE · <b>${fmtEng(f0, 'Hz')} – ${fmtEng(f1, 'Hz')}</b>`;
 
     const primarySig = names[0] || Object.keys(p.magDb)[0];
     const idxAt = frac => Math.max(0, Math.min(p.freq.length - 1, Math.round(frac * (p.freq.length - 1))));
@@ -819,45 +1034,164 @@ function drawCurrentView() {
     return;
   }
 
-  // .tran or 1D .dc
+  // .tran or 1D .dc (Calibrated 10×8 CRT Oscilloscope Timebase, 1-2-5 Volts/Div, Edge Trigger & Phosphor Sweep)
   const xs = p.kind === 'tran' ? p.time : p.sweep;
   const xUnit = p.kind === 'tran' ? 's' : 'V';
   const xFull0 = xs[0], xFull1 = xs[xs.length - 1];
-  const xMin = xFull0 + zoomRange[0] * (xFull1 - xFull0);
-  const xMax = xFull0 + zoomRange[1] * (xFull1 - xFull0);
   const allNames = Object.keys(p.traces).filter(n => /^[vd]\(/.test(n));
   const names = allNames.filter(n => !hiddenSigs.has(n));
-  let yMin = Infinity, yMax = -Infinity;
-  for (const n of names) {
-    const arr = p.traces[n];
-    for (let i = 0; i < arr.length; i++) if (xs[i] >= xMin && xs[i] <= xMax) {
-      if (arr[i] < yMin) yMin = arr[i];
-      if (arr[i] > yMax) yMax = arr[i];
+  const primarySig = names.includes('v(out)') ? 'v(out)' : names[0] || allNames[0];
+
+  // Resolve live point-to-probe signal (node v(net), or differential ΔV across a hovered 2-terminal part!)
+  let hovTraceArr = null, hovLabel = null, hovSigKey = null;
+  if (hoverProbe) {
+    if (hoverProbe.kind === 'net' && p.traces[hoverProbe.sig]) {
+      hovSigKey = hoverProbe.sig;
+      hovTraceArr = p.traces[hovSigKey];
+      hovLabel = hovSigKey;
+    } else if (hoverProbe.kind === 'part') {
+      if (hoverProbe.diffNets) {
+        const [na, nb] = hoverProbe.diffNets;
+        const aa = na === '0' ? null : p.traces[`v(${na})`];
+        const ab = nb === '0' ? null : p.traces[`v(${nb})`];
+        if (aa || ab) {
+          hovTraceArr = Float64Array.from({length: xs.length}, (_, i) => (aa ? aa[i] : 0) - (ab ? ab[i] : 0));
+          hovLabel = `ΔV(${hoverProbe.name.toUpperCase()})`;
+        }
+      } else if (hoverProbe.primaryNet && p.traces[`v(${hoverProbe.primaryNet})`]) {
+        hovSigKey = `v(${hoverProbe.primaryNet})`;
+        hovTraceArr = p.traces[hovSigKey];
+        hovLabel = `${hoverProbe.name.toUpperCase()} ▸ ${hovSigKey}`;
+      }
     }
   }
-  if (!Number.isFinite(yMin)) { yMin = -1; yMax = 1; }
-  if (Math.abs(yMax - yMin) < 1e-6) { yMin -= 0.5; yMax += 0.5; }
-  else { const m = 0.08 * (yMax - yMin); yMin -= m; yMax += m; }
 
-  drawGrid(g, pad, pw, ph, xMin, xMax, yMin, yMax, xUnit, 'V');
+  // Raw data range across visible signals + active hover-probe signal
+  let rawYMin = Infinity, rawYMax = -Infinity;
+  const rangeArrays = names.map(n => p.traces[n]);
+  if (hovTraceArr) rangeArrays.push(hovTraceArr);
+  for (const arr of rangeArrays) {
+    for (let i = 0; i < arr.length; i++) {
+      if (arr[i] < rawYMin) rawYMin = arr[i];
+      if (arr[i] > rawYMax) rawYMax = arr[i];
+    }
+  }
+  if (!Number.isFinite(rawYMin)) { rawYMin = -1; rawYMax = 1; }
+  if (Math.abs(rawYMax - rawYMin) < 1e-6) { rawYMin -= 0.5; rawYMax += 0.5; }
+
+  // Trigger threshold & edge-crossing lock on primary (or hovered!) channel
+  const trigLevel = rawYMin + trigFrac * (rawYMax - rawYMin);
+  const tMode = trigSlope;
+  let trigX = null, trigFound = false;
+
+  let xMin = xFull0 + zoomRange[0] * (xFull1 - xFull0);
+  let xMax = xFull0 + zoomRange[1] * (xFull1 - xFull0);
+  let effTDiv = (xMax - xMin) / SCOPE_X_DIVS;
+
+  if (p.kind === 'tran' && crtEnabled) {
+    const snappedT = tDivIdx >= 0 ? {val: T_STEPS[tDivIdx], idx: tDivIdx} : snap125((xMax - xMin) / SCOPE_X_DIVS, T_STEPS);
+    effTDiv = snappedT.val;
+    const winSpan = tDivIdx >= 0 ? Math.min(xFull1 - xFull0, effTDiv * SCOPE_X_DIVS) : (xMax - xMin);
+
+    const trigTrace = hovTraceArr || (primarySig && p.traces[primarySig]);
+    if (tMode !== 'free' && trigTrace) {
+      const searchStart = Math.max(1, Math.floor(trigTrace.length * 0.08));
+      for (let i = searchStart; i < trigTrace.length; i++) {
+        const hit = tMode === 'rise' ? (trigTrace[i - 1] < trigLevel && trigTrace[i] >= trigLevel) : (trigTrace[i - 1] > trigLevel && trigTrace[i] <= trigLevel);
+        if (hit) {
+          const dv = trigTrace[i] - trigTrace[i - 1];
+          const alpha = Math.abs(dv) > 1e-15 ? (trigLevel - trigTrace[i - 1]) / dv : 0;
+          trigX = xs[i - 1] + alpha * (xs[i] - xs[i - 1]);
+          trigFound = true;
+          break;
+        }
+      }
+    }
+    if (tDivIdx >= 0) {
+      if (trigFound && trigX !== null) {
+        xMin = Math.max(xFull0, Math.min(xFull1 - winSpan, trigX - winSpan * 0.2));
+      } else {
+        xMin = xFull0 + zoomRange[0] * Math.max(0, (xFull1 - xFull0) - winSpan);
+      }
+      xMax = xMin + winSpan;
+    }
+  }
+
+  // Calibrated 1-2-5 Volts/Div across 8 vertical graticule divisions
+  let yMin = rawYMin, yMax = rawYMax, effVDiv = (rawYMax - rawYMin) / SCOPE_Y_DIVS;
+  if (crtEnabled) {
+    const snappedV = vDivIdx >= 0 ? {val: V_STEPS[vDivIdx], idx: vDivIdx} : snap125((rawYMax - rawYMin) * 1.12 / SCOPE_Y_DIVS, V_STEPS);
+    effVDiv = snappedV.val;
+    const yMid = 0.5 * (rawYMin + rawYMax);
+    const niceMid = Math.abs(yMid) < effVDiv * 0.65 ? 0 : Math.round(yMid / (effVDiv * 0.5)) * (effVDiv * 0.5);
+    yMin = niceMid - effVDiv * (SCOPE_Y_DIVS * 0.5);
+    yMax = niceMid + effVDiv * (SCOPE_Y_DIVS * 0.5);
+  } else {
+    const m = 0.08 * (yMax - yMin); yMin -= m; yMax += m;
+  }
+  lastScopeGeom = {pad, pw, ph, yMin, yMax, rawYMin, rawYMax};
+
+  if (scopeScaleReadout) {
+    const probePrefix = hovLabel ? `PROBE ▸ <b>${hovLabel}</b> &nbsp;│&nbsp; ` : '';
+    const chStr = names.slice(0, 2).map((n, i) => `CH${i + 1}(<b>${n}</b>) <b>${fmtEng(effVDiv, 'V')}/div</b>`).join(' · ');
+    scopeScaleReadout.innerHTML = `${probePrefix}${chStr || 'CH1 <b>—</b>'} &nbsp;│&nbsp; ${p.kind === 'tran' ? 'TIME' : 'SWEEP'} <b>${fmtEng((xMax - xMin) / SCOPE_X_DIVS, xUnit)}/div</b>${p.kind === 'tran' && tMode !== 'free' ? ` &nbsp;│&nbsp; TRIG <b>${fmtEng(trigLevel, 'V')}</b>` : ''}`;
+  }
+  if (scopeTrigBadge && p.kind === 'tran') {
+    const arrow = tMode === 'rise' ? ' ↗' : tMode === 'fall' ? ' ↘' : '';
+    if (tMode === 'free') { scopeTrigBadge.textContent = 'FREE RUN'; scopeTrigBadge.classList.remove('armed'); }
+    else if (trigFound) { scopeTrigBadge.textContent = `TRIG'D${arrow}`; scopeTrigBadge.classList.add('armed'); }
+    else { scopeTrigBadge.textContent = `AUTO${arrow}`; scopeTrigBadge.classList.remove('armed'); }
+  }
+
+  drawGrid(g, pad, pw, ph, xMin, xMax, yMin, yMax, xUnit, 'V', false, false,
+    p.kind === 'tran' && tMode !== 'free' ? {trigLevel, trigX} : null);
+
+  const sweepXLimit = liveSweepOn ? (xMin + liveSweepPhase * (xMax - xMin)) : xMax;
   g.save();
   g.beginPath(); g.rect(pad.l, pad.t, pw, ph); g.clip();
   allNames.forEach((name, idx) => {
     if (hiddenSigs.has(name)) return;
+    if (hovSigKey === name) return; // drawn prominently on top below!
     const st = LINE_STYLES[idx % LINE_STYLES.length], arr = p.traces[name];
-    g.strokeStyle = st.color; g.lineWidth = 1.65 * dpr; g.setLineDash(st.dash.map(d => d * dpr));
+    const dim = hovTraceArr ? 0.28 : 1.0;
+    let lastPt = null;
     g.beginPath();
+    let started = false;
     for (let i = 0; i < xs.length; i++) {
+      if (xs[i] > sweepXLimit) break;
       const x = pad.l + ((xs[i] - xMin) / (xMax - xMin || 1)) * pw;
       const y = pad.t + ((yMax - arr[i]) / (yMax - yMin)) * ph;
-      if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+      if (!started) { g.moveTo(x, y); started = true; } else g.lineTo(x, y);
+      if (xs[i] >= xMin) lastPt = [x, y];
     }
-    g.stroke();
+    if (started) strokePhosphor(g, dpr, st.color, (idx === 0 ? 1.85 : 1.55) * dpr, st.dash.map(d => d * dpr), dim);
+    if (liveSweepOn && lastPt && liveSweepPhase < 0.995 && !hovTraceArr) {
+      g.save();
+      g.fillStyle = '#ffffff'; g.shadowColor = '#ffffff'; g.shadowBlur = 13 * dpr;
+      g.beginPath(); g.arc(lastPt[0], lastPt[1], (idx === 0 ? 3.2 : 2.3) * dpr, 0, Math.PI * 2); g.fill();
+      g.restore();
+    }
   });
+  // Draw live point-to-probe trace on top in crisp full-intensity white phosphor!
+  if (hovTraceArr) {
+    g.beginPath();
+    let started = false, lastPt = null;
+    for (let i = 0; i < xs.length; i++) {
+      if (xs[i] > sweepXLimit) break;
+      const x = pad.l + ((xs[i] - xMin) / (xMax - xMin || 1)) * pw;
+      const y = pad.t + ((yMax - hovTraceArr[i]) / (yMax - yMin)) * ph;
+      if (!started) { g.moveTo(x, y); started = true; } else g.lineTo(x, y);
+      if (xs[i] >= xMin) lastPt = [x, y];
+    }
+    if (started) strokePhosphor(g, dpr, '#ffffff', 2.25 * dpr, [], 1.0);
+    if (liveSweepOn && lastPt && liveSweepPhase < 0.995) {
+      g.save();
+      g.fillStyle = '#ffffff'; g.shadowColor = '#ffffff'; g.shadowBlur = 14 * dpr;
+      g.beginPath(); g.arc(lastPt[0], lastPt[1], 3.4 * dpr, 0, Math.PI * 2); g.fill();
+      g.restore();
+    }
+  }
   g.restore();
-  g.setLineDash([]);
-
-  const primarySig = names.includes('v(out)') ? 'v(out)' : names[0] || allNames[0];
   const idxAt = frac => Math.max(0, Math.min(xs.length - 1, Math.round(frac * (xs.length - 1))));
   const cLines = primarySig ? drawCursors(g, pad, pw, h, dpr, fr => xs[idxAt(fr)], fr => p.traces[primarySig][idxAt(fr)], xUnit, 'V') : [];
 
@@ -941,9 +1275,12 @@ function show(deck) {
     const ms = performance.now() - t0;
     const p = currentRes.primary;
     hiddenSigs.clear();
+    userSoloActive = false;
+    hoverProbe = null;
     if (p.traces && 'v(ac_n)' in p.traces) hiddenSigs.add('v(ac_n)');
     if (p.digital && 'v(out)' in p.traces) for (const k of Object.keys(p.traces)) if (!/^(v\(out\)|d\([^[]*\))$/.test(k)) hiddenSigs.add(k);   // switching nodes would cover it
     zoomRange = [0, 1]; cursorA = null; cursorB = null;
+    vDivIdx = -1; tDivIdx = -1;
     populateXYSelectors();
     renderSignalChips();
     renderOpAndDevices();
@@ -1108,7 +1445,33 @@ presetEl.onchange = async () => {
   runDeck();
 };
 runBtn.onclick = runDeck;
-fitBtn.onclick = () => { zoomRange = [0, 1]; cursorA = null; cursorB = null; drawCurrentView(); };
+fitBtn.onclick = () => { zoomRange = [0, 1]; vDivIdx = -1; tDivIdx = -1; cursorA = null; cursorB = null; drawCurrentView(); };
+
+// ---- Direct-Manipulation CRT Oscilloscope Controls (no button clutter!) ----
+function stepSweepLoop(ts) {
+  if (!liveSweepOn) { sweepAnimId = 0; return; }
+  const dt = lastSweepTs ? Math.min(0.1, (ts - lastSweepTs) / 1000) : 0.016;
+  lastSweepTs = ts;
+  liveSweepPhase += dt * 0.62;
+  if (liveSweepPhase >= 1.0) liveSweepPhase = 0.02;
+  drawCurrentView();
+  sweepAnimId = requestAnimationFrame(stepSweepLoop);
+}
+sweepBtn.onclick = () => {
+  liveSweepOn = !liveSweepOn;
+  liveSweepPhase = liveSweepOn ? 0.02 : 1.0;
+  lastSweepTs = 0;
+  sweepBtn.classList.toggle('armed', liveSweepOn);
+  if (liveSweepOn && !sweepAnimId) sweepAnimId = requestAnimationFrame(stepSweepLoop);
+  else drawCurrentView();
+};
+sweepBtn.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); sweepBtn.onclick(); } };
+const cycleTrigSlope = () => {
+  trigSlope = trigSlope === 'rise' ? 'fall' : trigSlope === 'fall' ? 'free' : 'rise';
+  drawCurrentView();
+};
+scopeTrigBadge.onclick = cycleTrigSlope;
+scopeTrigBadge.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); cycleTrigSlope(); } };
 shareBtn.onclick = async () => {
   const url = `${location.origin}${location.pathname}#deck=${encodeURIComponent(deckEl.value)}`;
   history.replaceState(null, '', `#deck=${encodeURIComponent(deckEl.value)}`);
@@ -1148,12 +1511,25 @@ let typing = 0;
 deckEl.addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(refreshSchematic, 250); });
 deckEl.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); runDeck(); } });
 
-// Plot Mouse Interactions: Cursors A & B, Wheel-Zoom, Drag-Pan
-canvas.addEventListener('mousedown', e => { dragPan = {startX: e.offsetX, moved: false, orig: [...zoomRange]}; });
+// Plot Direct-Manipulation Interactions: Cursors A & B, Drag ◂T Trigger on Right Bezel, Wheel Time/Div & Shift+Wheel Volts/Div, Double-Click Fit
+canvas.addEventListener('mousedown', e => {
+  const dpr = window.devicePixelRatio || 1;
+  if (viewMode === 'wave' && lastScopeGeom && e.offsetX * dpr >= lastScopeGeom.pad.l + lastScopeGeom.pw - 18 * dpr) {
+    dragTrig = true;
+    const {pad, ph, yMin, yMax, rawYMin, rawYMax} = lastScopeGeom;
+    const v = yMax - Math.max(0, Math.min(1, (e.offsetY * dpr - pad.t) / ph)) * (yMax - yMin);
+    trigFrac = Math.max(0, Math.min(1, (v - rawYMin) / (rawYMax - rawYMin || 1)));
+    drawCurrentView();
+    return;
+  }
+  dragPan = {startX: e.offsetX, moved: false, orig: [...zoomRange]};
+});
+canvas.addEventListener('dblclick', () => { zoomRange = [0, 1]; vDivIdx = -1; tDivIdx = -1; cursorA = null; cursorB = null; drawCurrentView(); });
 window.addEventListener('mouseup', e => {
+  if (dragTrig) { dragTrig = false; return; }
   if (!dragPan) return;
   if (!dragPan.moved && viewMode === 'wave' && currentRes) {
-    const dpr = window.devicePixelRatio || 1, padL = 80 * dpr, pw = Math.max(10, canvas.width - padL - 24 * dpr);
+    const dpr = window.devicePixelRatio || 1, padL = 82 * dpr, pw = Math.max(10, canvas.width - padL - 28 * dpr);
     const local = Math.max(0, Math.min(1, (e.offsetX * dpr - padL) / pw));
     const gFrac = zoomRange[0] + local * (zoomRange[1] - zoomRange[0]);
     if (e.shiftKey) cursorB = gFrac; else cursorA = gFrac;
@@ -1163,9 +1539,20 @@ window.addEventListener('mouseup', e => {
 });
 canvas.addEventListener('mousemove', e => {
   hoverX = e.offsetX;
+  const dpr = window.devicePixelRatio || 1;
+  if (dragTrig && lastScopeGeom) {
+    const {pad, ph, yMin, yMax, rawYMin, rawYMax} = lastScopeGeom;
+    const v = yMax - Math.max(0, Math.min(1, (e.offsetY * dpr - pad.t) / ph)) * (yMax - yMin);
+    trigFrac = Math.max(0, Math.min(1, (v - rawYMin) / (rawYMax - rawYMin || 1)));
+    drawCurrentView();
+    return;
+  }
+  if (lastScopeGeom) {
+    canvas.style.cursor = (e.offsetX * dpr >= lastScopeGeom.pad.l + lastScopeGeom.pw - 18 * dpr) ? 'ns-resize' : 'crosshair';
+  }
   if (dragPan && Math.abs(e.offsetX - dragPan.startX) > 4) {
     dragPan.moved = true;
-    const dpr = window.devicePixelRatio || 1, pw = Math.max(10, canvas.width - 104 * dpr);
+    const pw = Math.max(10, canvas.width - 110 * dpr);
     const span = dragPan.orig[1] - dragPan.orig[0];
     const delta = -((e.offsetX - dragPan.startX) * dpr / pw) * span;
     const n0 = Math.max(0, Math.min(1 - span, dragPan.orig[0] + delta));
@@ -1177,7 +1564,17 @@ canvas.addEventListener('mouseleave', () => { hoverX = null; if (viewMode === 'w
 canvas.addEventListener('wheel', e => {
   if (viewMode !== 'wave') return;
   e.preventDefault();
-  const dpr = window.devicePixelRatio || 1, padL = 80 * dpr, pw = Math.max(10, canvas.width - padL - 24 * dpr);
+  const dpr = window.devicePixelRatio || 1, padL = 82 * dpr, pw = Math.max(10, canvas.width - padL - 28 * dpr);
+  // Shift+Wheel or wheel on left Volts axis scales VOLTS/DIV in calibrated 1-2-5 steps!
+  if ((e.shiftKey || e.offsetX * dpr < padL) && currentRes?.primary?.traces) {
+    if (vDivIdx < 0 && lastScopeGeom) {
+      vDivIdx = snap125((lastScopeGeom.rawYMax - lastScopeGeom.rawYMin) * 1.12 / SCOPE_Y_DIVS, V_STEPS).idx;
+    }
+    vDivIdx = Math.max(0, Math.min(V_STEPS.length - 1, vDivIdx + (e.deltaY > 0 ? 1 : -1)));
+    drawCurrentView();
+    return;
+  }
+  tDivIdx = -1;
   const local = Math.max(0, Math.min(1, (e.offsetX * dpr - padL) / pw));
   const anchor = zoomRange[0] + local * (zoomRange[1] - zoomRange[0]);
   const span = Math.max(0.01, Math.min(1, (zoomRange[1] - zoomRange[0]) * (e.deltaY > 0 ? 1.18 : 0.84)));

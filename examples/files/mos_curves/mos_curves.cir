@@ -1,0 +1,7 @@
+* NMOS I_D vs V_DS Curve Tracer Family (2D Nested .DC Sweep)
+Vds drain 0 DC 3.0
+Vgs gate 0 DC 2.5
+Mn drain gate 0 0 NMOS1 W=20u L=1u
+.model NMOS1 NMOS(VTO=0.7 KP=160u LAMBDA=0.04)
+.dc Vds 0 4.0 0.08 Vgs 1.1 2.7 0.4
+.end

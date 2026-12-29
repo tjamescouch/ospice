@@ -1,0 +1,11 @@
+[project]
+name = "ospice"
+version = "0.1.0"
+description = "Open Simulation Program with Integrated Circuit Emphasis — analog SPICE circuit simulator in Selection Calculus (.sel)"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "tests"]
+testpaths = ["tests"]

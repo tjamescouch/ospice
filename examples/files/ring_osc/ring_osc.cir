@@ -1,0 +1,17 @@
+* 3-Stage CMOS Subcircuit Ring Oscillator (Self-Starting via .IC)
+.subckt INV in out vdd
+Mp out in vdd vdd PM W=20u L=1u
+Mn out in 0 0 NM W=10u L=1u
+.ends
+Vdd vdd 0 DC 3.3
+X1 n1 n2 vdd INV
+X2 n2 n3 vdd INV
+X3 n3 n1 vdd INV
+C1 n1 0 35f
+C2 n2 0 35f
+C3 n3 0 35f
+.model NM NMOS(VTO=0.6 KP=190u LAMBDA=0.02 CGS=12f CGD=6f)
+.model PM PMOS(VTO=-0.6 KP=95u LAMBDA=0.02 CGS=16f CGD=8f)
+.ic V(n1)=0.2 V(n2)=3.1
+.tran 0.03n 8n
+.end

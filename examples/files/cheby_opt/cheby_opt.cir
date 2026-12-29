@@ -1,0 +1,18 @@
+* Two Sallen-Key stages sized into a 1 kHz Chebyshev low-pass with 1 dB of ripple
+Vin in 0 DC 0 AC 1
+R1 in a 10k
+R2 a b 10k
+C1 a s 10n
+C2 b 0 10n
+E1 s 0 b s 1e6
+R3 s c 10k
+R4 c d 10k
+C3 c out 10n
+C4 d 0 10n
+E2 out 0 d out 1e6
+.optimize C1(100p..1u) C2(100p..1u) C3(100p..1u) C4(100p..1u)
++ target ac_db(v(out), 300)=0.868328 ac_db(v(out), 600)=0.266144
++ ac_db(v(out), 900)=0.940304 ac_db(v(out), 1k)=0
++ ac_db(v(out), 1.5k)=-20.58337 ac_db(v(out), 3k)=-48.355313
+.ac dec 40 10 100k
+.end

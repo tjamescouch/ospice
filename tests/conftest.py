@@ -2,5 +2,6 @@
 import pathlib
 import sys
 
-for d in (pathlib.Path(__file__).parent, pathlib.Path(__file__).parent.parent):
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+for d in (pathlib.Path(__file__).resolve().parent, ROOT / "src", ROOT):
     sys.path.insert(0, str(d))
