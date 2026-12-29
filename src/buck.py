@@ -8,7 +8,7 @@ import tempfile
 import numpy as np
 from sel2rtl import slice as rtl
 
-HERE = pathlib.Path(__file__).resolve().parent
+HERE = pathlib.Path(__file__).resolve().parent.parent
 SIDECAR = {
     "name": "buck",
     "function": "buck",

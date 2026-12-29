@@ -1,0 +1,8 @@
+* Series-Resonant RLC Bandpass Filter (.AC Bode + Adjoint Noise)
+Vin in 0 DC 1.0 AC 1 0
+L1 in mid 2.5m
+C1 mid out 1.013u
+Rload out 0 45
+.ac dec 60 100 100k
+.noise v(out) Vin dec 60 100 100k
+.end

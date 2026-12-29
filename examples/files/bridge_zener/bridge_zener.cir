@@ -1,0 +1,16 @@
+* Full-Wave Diode Bridge + 5.1V Zener Shunt Regulator
+Vin ac_p ac_n SIN(0 9.5 120)
+Rsrc ac_p n1 10
+Rgnd ac_n 0 0.01
+D1 n1 rect DRECT
+D2 0 ac_n DRECT
+D3 ac_n rect DRECT
+D4 0 n1 DRECT
+Cfilt rect 0 33u
+Rreg rect out 180
+Dz 0 out DZ5V1
+Rload out 0 1.5k
+.model DRECT D(IS=1e-14 N=1.05 CJO=12p)
+.model DZ5V1 D(IS=1e-14 N=1.02 BV=5.1 IBV=2m)
+.tran 80u 25m
+.end
