@@ -233,9 +233,10 @@ def oracle(deck: str, refine: int) -> dict[str, dict[str, np.ndarray]]:
 # ---- Comparing
 
 def our_name(vector: str) -> str | None:
-    """ngspice's v(x1.x2.n) is v(1_2_n) here. None for what ospice has no word for, such as the node e1_int1 that ngspice puts inside VALUE=."""
-    m = re.fullmatch(r"([vi])\((.+)\)", vector)
-    if not m or "#" in m[2] or re.search(r"(^|\.)[eg]\w*_int\d+$", m[2]) or m[2].endswith("-sweep") or (m[1] == "i" and "." in m[2]):
+    """ngspice's v(x1.x2.n) is v(1_2_n) here. None for what ospice has no word for: the node e1_int1 that ngspice
+    puts inside VALUE=, and i(@r1[i]), a part's current that .save asks for."""
+    m = re.fullmatch(r"([vi])\((?:a\$poly\$)?(.+)\)", vector)       # i(a$poly$e1) is the current of a POLY source e1
+    if not m or re.search("[#@]", m[2]) or re.search(r"(^|\.)[eg]\w*_int\d+$", m[2]) or m[2].endswith("-sweep") or (m[1] == "i" and "." in m[2]):
         return None
     *inside, last = m[2].split(".")
     return f"{m[1]}({''.join(f'{x[1:]}_' for x in inside)}{last})" if all(x.startswith("x") for x in inside) else None
@@ -255,6 +256,8 @@ def gaps(kind: str, x, traces: dict, ref: dict) -> list[tuple[float, str]]:
     for name, theirs in pairs:
         r = ref[theirs]
         if name not in traces:
+            if re.match(r"i\(b[eg]", name):  # the B source that ngspice makes of an E or G with an expression; the deck has none
+                continue
             return [(np.inf, f".{kind}: no {name}")]
         v = np.asarray(traces[name])
         if kind == "tran":

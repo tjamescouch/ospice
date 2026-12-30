@@ -94,7 +94,10 @@ def test_gaps():
     ref = {"time": np.array([0.0, 1.0]), "v(a)": np.array([0.0, 1.0])}
     x = np.array([0.0, 0.5, 1.0])
     assert corpus.gaps("tran", x, {"v(a)": np.array([0, 0.504, 1])}, ref)[0][0] < 1 < corpus.gaps("tran", x, {"v(a)": np.array([0, 0.506, 1])}, ref)[0][0]
-    assert corpus.gaps("op", None, {"v(a)": np.ones(1)}, {"v(a)": np.ones(1), "i(v1)": np.ones(1)})[0] == (np.inf, ".op: no i(v1)")     # a missing current
+    for theirs, ours in (("i(v1)", "i(v1)"), ("i(a$poly$e1)", "i(e1)")):                      # a missing current
+        assert corpus.gaps("op", None, {"v(a)": np.ones(1)}, {"v(a)": np.ones(1), theirs: np.ones(1)})[0] == (np.inf, f".op: no {ours}")
+    for theirs in ("i(@r1[i])", "i(bg1)"):                                                     # what no source of the deck carries
+        assert corpus.gaps("op", None, {"v(a)": np.ones(1)}, {"v(a)": np.ones(1), theirs: np.ones(1)})[0][0] == 0
     assert corpus.gaps("tran", x, {}, ref)[0][0] == np.inf                                     # a missing node
     assert corpus.gaps("tran", x, {"v(a)": np.array([0, np.nan, 1])}, ref)[0][0] == np.inf
 

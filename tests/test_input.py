@@ -69,6 +69,8 @@ def test_a_source_against_its_formula_in_ngspice(what):
     spelled = f"* {what}\n{SPELLED[what]}\n{rest}\n.end\n"
     ref = corpus.oracle(spelled, 32)
     corpus.settled(spelled, corpus.oracle(spelled, 8), ref)
+    for at in ref.values():          # the source is a B1 there
+        at.update({"i(v1)": at.pop("i(b1)")} if "i(b1)" in at else {})
     for command in corpus.ENGINES.values():
         status, detail, ours = corpus.engine(command, f"* {what}\n{card}\n{rest}\n.end\n")
         assert status == "ok", detail
