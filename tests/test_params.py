@@ -30,6 +30,10 @@ RUNS = {
         + "\nVs s 0 SIN(0 3 1k)\n" + "\n".join(f"B{i} o{i} 0 V={e}\nR{i} o{i} 0 1k" for i, e in enumerate(
         "limit(v(s),-1,2) 1-limit(v(s)-1,-a/2,on) if(v(s)>1,1,v(s)) if(v(s)>1&&time<9,2-v(s),v(s))*2 LIMIT(IF(v(s)<0,v(s)/2,v(s)),-1,1)".split()))
         + "\n.op\n.dc Vs -3.03 3 .1\n.tran 10u 1m",
+    "functions": ".param g=7 x=9 z={f(1+2)}\nV1 a 0 3\nR0 a 0 1k\nV2 b 0 {f(2)+f(f(3))}\n.func f(x) {x*2}\n.func s(x, y) = {x-y}\n.func n() 'g'\n.func p(x) x**3+z\n.func max(a,b) {a-b}\n.func limit(q,l,h) {min(max(q,-l),h)}\n"
+        "V3 c 0 {2*s(1,1-3)+n()}\nV4 d 0 {p(-2)}\nB5 e 0 V=2*s(1,1-v(a))+n()*p(-2)\nB6 f 0 V=max(v(a),f(x))\nB7 h 0 V=s(max(v(a),1),limit(1,2,3))\n.op\n.dc V1 -2 2 .5",
+    "functions in subcircuits": ".param k=1\n.func f(x) {x*k}\n.func r(x) {x*v(c)}\nVc c 0 10\nBt t 0 V=r(1)\n.subckt S p k=2 m={f(3)}\nVq q 0 {f(3)+m}\nVc c 0 5\nB1 p 0 V=r(2)+f(1)\n.ends\n"
+        ".subckt I q\nVi q 0 {f(3)}\n.ends\n.subckt O p\n.func f(x) {x*20}\n.subckt N q\nVn q 0 {f(3)}\n.ends\nX1 p I\nX2 n2 N\nR2 n2 0 1\n.ends\nX1 b S\nR1 b 0 1\nX2 o O\nR2 o 0 1\nV9 z 0 {f(3)}\nR9 z 0 1\n.op",
     "a subcircuit's own": CELL + "X1 b S\n.op",
     "one of them given": CELL + "X1 b S R=2k\n.op",
     "the other given": CELL + "X1 b S K = 5k\n.op",
@@ -61,7 +65,9 @@ REFUSED = [
     ("R2 b 0 {limit(1,3,2)}", "above"), ("B2 b 0 V=limit(v(a),3,2)", "above"), ("B2 b 0 V=limit(v(a),0,v(a))", "fixed"), ("B2 b 0 V=limit(v(a),0,time)", "fixed"),
     ("B2 b 0 V=if(v(a),5,6)", "comparison"), ("B2 b 0 V=if(v(a) && v(a)>1,5,6)", "comparison"), ("R2 b 0 {if(0.3,5,6)}", "comparison"), ("R2 b 0 {if(-1,5,6)}", "comparison"), ("R2 b 0 {if(1,2)}", "if()"),
     (".param a={b} b={a}\nR2 b 0 1", "itself"), (".param a={nosuch}\nR2 b 0 1", "nosuch"), (".param 5\nR2 b 0 1", ".param"),
-    (".param a=1 b = a + 1\nR2 b 0 1", "brackets"), (".param f(x)={x}\nR2 b 0 1", ".param"), (".func f(x) {x}\nR2 b 0 1", ".func"), (".subckt S p R=1k\nR1 p 0 {R}\n.ends\nX1 b S W=2k", "w"), (".subckt S p\nR1 p 0 {W}\n.ends\nX1 b S", "W"),
+    (".param a=1 b = a + 1\nR2 b 0 1", "brackets"), (".param f(x)={x}\nR2 b 0 1", ".param"), (".subckt S p R=1k\nR1 p 0 {R}\n.ends\nX1 b S W=2k", "w"), (".subckt S p\nR1 p 0 {W}\n.ends\nX1 b S", "W"),
+    (".func f(x) {x}\nR2 b 0 {f(1,2)}", "1 arguments"), (".func f(x) {x}\n.func f(x) {x+1}\nR2 b 0 {f(1)}", "twice"), (".func f(x) {x>0?f(x-1):1}\nR2 b 0 {f(3)}", "itself"), (".func f x\nR2 b 0 1", ".func"), (".func f(x,x) {x}\nR2 b 0 1", ".func"),
+    (".func f(b) {v(b)*2}\nB2 c 0 V=f(3)", "cannot name a node"), (".func v(x) {x}\nR2 b 0 1", "v()"), (".func f(x) {nosuch*x}\nR2 b 0 {f(1)}", "nosuch"), (".subckt S p\n.func f(x) {x*2}\nR1 p 0 1k\n.ends\nX1 b S\nR2 b 0 {f(1)}", "f()"),
     (".subckt S p\nR1 p 0 1k\n.ends\n.subckt S p\nR1 p 0 2k\n.ends\nX1 b S", "twice"), (".ends\nR2 b 0 1", ".ends"), (".subckt S p\nR2 b 0 1", ".ends"), ("X1 b S", "'s'"),
 ]
 

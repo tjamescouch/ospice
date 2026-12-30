@@ -301,6 +301,16 @@ function modelAt(toks, lead, models) {
   return fourth && !(toks[4].toLowerCase() in models) && toks[5].toLowerCase() in models ? 5 : 4;
 }
 
+// An expression with its nodes and sources as they are called in the whole circuit.
+const placed = (text, mapN, mapEl) => text.replace(new RegExp(`(?<![A-Za-z0-9_])${expr.PROBE}`, 'gi'), (_, kind, ...names) => ` ${kind}(${names.slice(0, 2).filter(Boolean).map(/v/i.test(kind) ? mapN : mapEl).join(',')})`);
+
+// The parameters, with the functions that are seen from inside a subcircuit in place of others.
+function seeing(params, inside, place = body => body) {
+  const out = Object.fromEntries(Object.entries(params).filter(([k]) => !k.endsWith('()')));
+  for (const k in inside) if (k.endsWith('()')) out[k] = {...inside[k], body: place(inside[k].body)};       // in, since what is around it is its prototype
+  return out;
+}
+
 // Element lines without subcircuits. In one, scope is its parameters and local its own models by their name in the deck.
 function expandSubckts(lines, subckts, models, everywhere, addModel, scope, prefix = '', nodeMap = {}, local = {}) {
   const out = [], isModel = line => /^\.model\b/i.test(line), own = tok => local[tok?.toLowerCase()] ?? tok;
@@ -313,6 +323,9 @@ function expandSubckts(lines, subckts, models, everywhere, addModel, scope, pref
     return nodeMap[nn] ?? (prefix && !everywhere.has(nn) ? `${prefix}${nn}` : nn);       // .global nodes have one name throughout
   };
   const mapEl = raw => (prefix ? `${raw[0]}${prefix}${raw.slice(1).toLowerCase()}` : raw.toLowerCase());
+
+  // As in ngspice, a function is one that is seen where the subcircuit is defined, and its body reads nodes and parameters in here.
+  if (prefix) scope = seeing(scope, subckts, body => placed(body, mapN, mapEl));
 
   for (const whole of lines) if (!isModel(whole)) located(whole, () => {
     const isX = /^x/i.test(whole), filled = isX ? String(whole) : fill(String(whole), scope), line = behavioural(filled), lead = line === filled ? line[0].toUpperCase() : 'B', toks = split(line);
@@ -332,7 +345,7 @@ function expandSubckts(lines, subckts, models, everywhere, addModel, scope, pref
       const gives = Object.entries(tail < 0 ? {} : givenIn(line.slice(tail), line)).map(([k, v]) => [k, String(expr.number(v, scope))]);
       for (const [k] of gives) if (!Object.hasOwn(sub.has, k)) throw new Error(`Unknown parameter ${k}: .subckt ${subName} has none of that name`);
       const isParam = b => /^\.param\b/i.test(b), within = sub.body.filter(isParam).map(b => givenIn(b.slice(6), b));
-      const inner = resolve(Object.assign({}, sub.has, ...within, Object.fromEntries(gives)), scope);
+      const inner = resolve(Object.assign({}, sub.has, ...within, Object.fromEntries(gives)), seeing(scope, sub.inside));
       out.push(...expandSubckts(sub.body.filter(b => !isParam(b)), sub.inside, models, everywhere, addModel, inner, `${prefix}${inst}_`, childMap, local));
     } else {
       const en = mapEl(toks[0]);
@@ -347,8 +360,7 @@ function expandSubckts(lines, subckts, models, everywhere, addModel, scope, pref
       } else if (lead === 'S') push([en, ...toks.slice(1, 5).map(mapN), own(toks[5]), ...toks.slice(6)].join(' '));
       else if (lead === 'W') push([en, ...toks.slice(1, 3).map(mapN), mapEl(toks[3] ?? ''), own(toks[4]), ...toks.slice(5)].join(' '));
       else if (lead === 'B') {
-        const own = (_, kind, ...names) => ` ${kind}(${names.slice(0, 2).filter(Boolean).map(/v/i.test(kind) ? mapN : mapEl).join(',')})`;
-        push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${after(line, 3).replace(new RegExp(`(?<![A-Za-z0-9_])${expr.PROBE}`, 'gi'), own)}`);
+        push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${placed(after(line, 3), mapN, mapEl)}`);
       } else if (lead === 'E' || lead === 'G') {
         push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${mapN(toks[3])} ${mapN(toks[4])} ${toks.slice(5).join(' ')}`);
       } else if (lead === 'F' || lead === 'H') {
@@ -421,12 +433,16 @@ export function parseDeck(text) {
         const here = around();
         if (Object.hasOwn(here, made.name) && !same(here[made.name], made)) throw new Error(`Unsupported: .subckt ${made.name} is given twice, differently`);
         here[made.name] = made;
+      } else if (word === '.func') {
+        const [name, made] = expr.func(String(line)), here = around();
+        if (Object.hasOwn(here, name) && JSON.stringify(here[name]) !== JSON.stringify(made)) throw new Error(`Unsupported: .func ${name} is given twice, differently`);
+        here[name] = made;
       } else (opened.at(-1)?.body ?? outside).push(line);
     });
   }
   if (opened.length) throw new Error(`Cannot parse .subckt ${opened.at(-1).name}: it needs an .ends`);
   const isParam = line => /^\.param(\s|$)/i.test(line);
-  const params = resolve(Object.assign({}, ...outside.filter(isParam).map(line => located(line, () => givenIn(line.slice(6), line)))), {});
+  const params = resolve(Object.assign({}, ...outside.filter(isParam).map(line => located(line, () => givenIn(line.slice(6), line)))), seeing({}, subckts));
   for (const given of outside) located(given, () => {
     if (isParam(given)) return;
     if (/^\.model\b/i.test(given)) { addModel(given, params); return; }

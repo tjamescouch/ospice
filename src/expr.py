@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 TOKEN = re.compile(r"\s*(?:((?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)([a-z]*)|([a-z_][\w.#]*)|(\*\*|&&|\|\||[<>=!]=|<>|[-+*/^()<>?:,!]))", re.I)
 PROBE = re.compile(r"\s*([vi])\s*\(\s*([^\s,()]+)\s*(?:,\s*([^\s,()]+)\s*)?\)", re.I)
@@ -43,6 +43,23 @@ CONSTANT: dict[str, tuple[Callable[[float], float], Callable[[float], float]]] =
     "int": (lambda x: float(math.trunc(x)), lambda x: 0.0), "sqr": (lambda x: x * x, lambda x: 2.0 * x), "arctan": FN1["atan"]}
 
 
+class Func(NamedTuple):
+    """A .func. The names that a parser is given have it as "name()"."""
+    args: list[str]
+    body: str
+
+
+def func(line: str) -> tuple[str, Func]:
+    """.func name(a, b) {body}, by the key it goes under."""
+    m = re.match(r"\.func\s+([a-z_]\w*)\s*\(([^()]*)\)\s*=?\s*(.+)$", line, flags=re.I)
+    args = [a.lower() for a in re.split(r"[\s,]+", m[2].strip()) if a] if m else []
+    if not m or not all(re.fullmatch(r"[a-z_]\w*", a) for a in args) or len(set(args)) < len(args):
+        raise ValueError(f"Cannot parse .func, which is .func name(a, b) {{expression}}: {line}")
+    if m[1].lower() in ("v", "i"):
+        raise ValueError(f"Unsupported: {m[1]}() reads the circuit and cannot be a .func: {line}")
+    return f"{m[1].lower()}()", Func(args, m[3])
+
+
 def number(text: str, params: dict[str, float]) -> float:
     """The value of an {expression} or of a .param."""
     def read(kind: str, name: str) -> float:
@@ -57,11 +74,15 @@ def number(text: str, params: dict[str, float]) -> float:
     return v
 
 
-def parse(text: str, params: dict[str, float], constant: bool = False) -> Any:
+def parse(text: str, params: dict[str, Any], constant: bool = False, given: dict[str, Any] | None = None, within: tuple[str, ...] = ()) -> Any:
+    """given: what the arguments of a .func stand for, in its body. within: the functions being worked out."""
+    given = given or {}
     toks: list[tuple[str, Any]] = []
     at, s = 0, re.sub("[{']", "(", re.sub(r"'([^']*)'", r"(\1)", text)).replace("}", ")").strip().lower()
     while at < len(s):
         if m := PROBE.match(s, at):
+            if hidden := {m[2], m[3]} & set(given):
+                raise ValueError(f"Unsupported: {within[-1]} reads {m[0].strip()}, but its argument {min(hidden)} cannot name a node or a source")
             toks.append(("probe", ("probe", *m.groups())))
             at = m.end()
             continue
@@ -133,6 +154,8 @@ def parse(text: str, params: dict[str, float], constant: bool = False) -> Any:
             raise ValueError(f"Cannot parse the expression {text!r}: it is incomplete")
         pos += 1
         if not take("("):
+            if v in given:
+                return given[v]
             if v == "time" and not constant:
                 return ("time",)
             if v in params:
@@ -140,10 +163,19 @@ def parse(text: str, params: dict[str, float], constant: bool = False) -> Any:
             if v in ("pi", "e"):
                 return getattr(math, v)
             raise ValueError(f"Unknown name {v!r} in the expression {text!r}")
-        args = [ternary()]
-        while take(","):
+        args = []
+        if not take(")"):
             args.append(ternary())
-        need(")")
+            while take(","):
+                args.append(ternary())
+            need(")")
+        if f"{v}()" in params:
+            f = params[f"{v}()"]
+            if len(args) != len(f.args):
+                raise ValueError(f"Unsupported: {v}() takes {len(f.args)} arguments, not {len(args)}, in the expression {text!r}")
+            if f"{v}()" in within:
+                raise ValueError(f"Unsupported: .func {v}() calls itself")
+            return parse(f.body, params, constant, dict(zip(f.args, args)), (*within, f"{v}()"))
         if v in ("min", "max") and len(args) == 2 or (v in FN1 or constant and v in CONSTANT) and len(args) == 1:
             return (v, *args)
         if v == "if" and len(args) == 3:

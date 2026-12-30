@@ -37,13 +37,24 @@ export function number(text, params = {}) {
   }
 }
 
+// .func name(a, b) {body}, as [the key it goes under, 'name()', and {args, body}]. The names that a parser is given have it so.
+export function func(line) {
+  const m = line.match(/^\.func\s+([a-z_]\w*)\s*\(([^()]*)\)\s*=?\s*(.+)$/i), args = m ? m[2].toLowerCase().trim().split(/[\s,]+/).filter(Boolean) : [];
+  if (!m || !args.every(a => /^[a-z_]\w*$/.test(a)) || new Set(args).size < args.length) throw new Error(`Cannot parse .func, which is .func name(a, b) {expression}: ${line}`);
+  if (/^[vi]$/i.test(m[1])) throw new Error(`Unsupported: ${m[1]}() reads the circuit and cannot be a .func: ${line}`);
+  return [`${m[1].toLowerCase()}()`, {args, body: m[3]}];
+}
+
 // names is an object, or a function that gives a parameter's value or undefined.
-export function parse(text, names = {}, constant = false) {
+// given: what the arguments of a .func stand for, in its body. within: the functions being worked out.
+export function parse(text, names = {}, constant = false, given = {}, within = []) {
   const s = text.replace(/'([^']*)'/g, '($1)').replaceAll('{', '(').replaceAll('}', ')').trim().toLowerCase(), toks = [];
-  const lookup = typeof names === 'function' ? names : k => (own(names, k) ? Number(names[k]) : undefined);
+  const lookup = typeof names === 'function' ? names : k => (own(names, k) ? (k.endsWith('()') ? names[k] : Number(names[k])) : undefined);
   for (let at = 0; at < s.length;) {
     PROBE_AT.lastIndex = TOKEN.lastIndex = at;
     let m = PROBE_AT.exec(s);
+    const hidden = m && [m[2], m[3]].find(n => n !== undefined && own(given, n));
+    if (hidden) throw new Error(`Unsupported: ${within.at(-1)} reads ${m[0].trim()}, but its argument ${hidden} cannot name a node or a source`);
     if (m) { toks.push(['probe', {op: 'probe', kind: m[1], a: m[2], b: m[3] ?? null}]); at = PROBE_AT.lastIndex; continue; }
     m = TOKEN.exec(s);
     if (!m) throw new Error(`Cannot parse the expression '${text}' at '${s.slice(at, at + 12)}'`);
@@ -79,15 +90,23 @@ export function parse(text, names = {}, constant = false) {
     if (kind !== 'name') throw new Error(`Cannot parse the expression '${text}': it is incomplete`);
     pos++;
     if (!take('(')) {
+      if (own(given, v)) return given[v];
       if (v === 'time' && !constant) return {op: 'time'};
       const known = lookup(v);
       if (known !== undefined) return known;
       if (v === 'pi' || v === 'e') return v === 'pi' ? Math.PI : Math.E;
       throw new Error(`Unknown name '${v}' in the expression '${text}'`);
     }
-    const args = [ternary()];
-    while (take(',')) args.push(ternary());
-    need(')');
+    const args = [], called = `${v}()`, f = lookup(called);
+    if (!take(')')) {
+      do args.push(ternary()); while (take(','));
+      need(')');
+    }
+    if (f) {
+      if (args.length !== f.args.length) throw new Error(`Unsupported: ${called} takes ${f.args.length} arguments, not ${args.length}, in the expression '${text}'`);
+      if (within.includes(called)) throw new Error(`Unsupported: .func ${called} calls itself`);
+      return parse(f.body, names, constant, Object.fromEntries(f.args.map((a, i) => [a, args[i]])), [...within, called]);
+    }
     if (((v === 'min' || v === 'max') && args.length === 2) || ((own(FN1, v) || (constant && own(CONSTANT, v))) && args.length === 1)) return {op: v, args};
     if (v === 'if' && args.length === 3) {
       if (!boolean(args[0])) throw new Error(`Unsupported: the condition of if() in '${text}' is no comparison, and simulators differ on which numbers are true: write it as one, such as v(a) > 0.5`);

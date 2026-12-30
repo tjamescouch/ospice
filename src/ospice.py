@@ -427,6 +427,12 @@ class Line(str):
 NAMED = re.compile(r"([A-Za-z_]\w*)\s*=(?!=)")
 
 
+def _placed(text: str, map_n: Any, map_el: Any) -> str:
+    """An expression with its nodes and sources as they are called in the whole circuit."""
+    own = lambda m: f" {m[1]}({','.join((map_n if m[1] in 'vV' else map_el)(n) for n in m.groups()[1:] if n)})"
+    return re.sub(r"(?<![A-Za-z0-9_])" + expr.PROBE.pattern, own, text, flags=re.I)
+
+
 def _given(text: str, line: str) -> dict[str, str]:
     """The settings in "a=1 b = a*2 c={a + b}"."""
     text = re.sub(r"^\s*params\s*:", "", text, flags=re.I)
@@ -586,6 +592,11 @@ def _parse_elem_line(line: str, params: dict[str, float], models: dict[str, Any]
     raise ValueError(f"Unsupported SPICE element line: {line}")
 
 
+def _seeing(params: dict[str, Any], inside: "ChainMap[str, Any]", placed: Any = lambda body: body) -> dict[str, Any]:
+    """The parameters, with the functions that are seen from inside a subcircuit in place of others."""
+    return {k: v for k, v in params.items() if not k.endswith("()")} | {k: v._replace(body=placed(v.body)) for k, v in inside.items() if k.endswith("()")}
+
+
 class Subckt(NamedTuple):
     ports: list[str]
     body: list[str]
@@ -613,6 +624,8 @@ def _expand_subckts(
     nmap = {n: n for n in everywhere} | (node_map or {})     # .global nodes have one name throughout
     map_n = lambda raw: "0" if _norm_node(raw) == "0" else nmap.get(_norm_node(raw), f"{prefix}{_norm_node(raw)}" if prefix else _norm_node(raw))
     map_el = lambda raw: f"{raw[0]}{prefix}{raw[1:].lower()}" if prefix else raw.lower()
+    if prefix:          # as in ngspice, a function is one that is seen where the subcircuit is defined, and its body reads nodes and parameters in here
+        scope = _seeing(scope, subckts, lambda body: _placed(body, map_n, map_el))
 
     for line in lines:
         if line.lower().startswith(".model"):
@@ -653,7 +666,7 @@ def _expand_subckts(
                     raise ValueError(f"Unknown parameter {k}: .subckt {sub_name} has none of that name")
             cards_in = [b for b in body if b.lower().startswith(".param")]
             within = {k: v for b in cards_in for k, v in _given(b.split(None, 1)[1] if " " in b else "", b).items()}
-            inner = _resolve({**has, **within, **{k: repr(v) for k, v in gives.items()}}, scope)
+            inner = _resolve({**has, **within, **{k: repr(v) for k, v in gives.items()}}, _seeing(scope, inside))
             if len(actual_nodes) != len(ports):
                 raise ValueError(f"Subckt {sub_name} expects {len(ports)} ports, got {len(actual_nodes)}")
             child_map = {p: map_n(a) for p, a in zip(ports, actual_nodes)}
@@ -682,8 +695,7 @@ def _expand_subckts(
                 toks[4] = local.get(toks[4].lower(), toks[4])
                 made = " ".join([ename, *map(map_n, toks[1:3]), map_el(toks[3]), *toks[4:]])
             elif lead == "B":
-                own = lambda m: f"{m[1]}({','.join((map_n if m[1] in 'vV' else map_el)(n) for n in m.groups()[1:] if n)})"
-                made = f"{ename} {map_n(toks[1])} {map_n(toks[2])} {re.sub(r'(?<![A-Za-z0-9_])' + expr.PROBE.pattern, lambda m: ' ' + own(m), line.split(None, 3)[3], flags=re.I)}"
+                made = f"{ename} {map_n(toks[1])} {map_n(toks[2])} {_placed(line.split(None, 3)[3], map_n, map_el)}"
             elif lead in ("E", "G"):
                 made = f"{ename} {map_n(toks[1])} {map_n(toks[2])} {map_n(toks[3])} {map_n(toks[4])} {' '.join(toks[5:])}"
             elif lead in ("F", "H"):
@@ -793,6 +805,10 @@ def _parse_deck(text: str, where: _Where) -> Deck:
             here = (opened[-1][1].inside if opened else subckts).maps[0]
             if (was := here.setdefault(name, made)) is not made and (was.ports, was.has, was.lines) != (made.ports, made.has, made.lines):
                 raise ValueError(f"Unsupported: .subckt {name} is given twice, differently")
+        elif word == ".func":
+            name, func = expr.func(line)
+            if (opened[-1][1].inside if opened else subckts).maps[0].setdefault(name, func) != func:
+                raise ValueError(f"Unsupported: .func {name} is given twice, differently")
         elif opened:
             opened[-1][1].body.append(line)
         elif word == ".end":
@@ -806,7 +822,7 @@ def _parse_deck(text: str, where: _Where) -> Deck:
         if where.line.split()[0].lower() == ".param":
             given.update(_given(where.line[6:], where.line))
     where.line = ""
-    params.update(_resolve(given, {}))
+    params.update(_resolve(given, _seeing({}, subckts)))
     for line in outside:
         where.line = line
         if line.startswith("."):
