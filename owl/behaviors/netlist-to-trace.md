@@ -13,6 +13,6 @@ interactive loop from editing a circuit in text or schematic form to inspecting 
 
 ## failure modes
 
-- syntax error or unsupported SPICE card: parser halts before stamping and surfaces the line number and named refusal in the status bar while keeping the last valid schematic intact.
-- Newton-Raphson non-convergence: `.op` escalates through damped Newton, `gmin` stepping, and source stepping; if all three fail, solver reports the non-convergent node rather than plotting `NaN`.
-- WebGPU unavailable in browser: `.mc` falls back to bounded CPU double-precision trials and reports missing WebGPU support while keeping all CPU analyses active.
+- syntax error or unsupported SPICE card: parser halts before stamping and shows an error with the line number, the offending card, and why, while keeping the last valid schematic intact [partial: the message quotes the card but gives no line number, and unknown dot-cards are dropped, see [constraints](../constraints.md)].
+- Newton-Raphson non-convergence: `.op` tries, in order, damped Newton, source stepping from `10 %` to `100 %`, and a conductance from every node to ground lowered from `1 S` to zero; if all three fail, the solver names the non-convergent node rather than plotting `NaN` [partial: it reports a singular matrix or the largest current residual, not the node].
+- WebGPU unavailable in browser: `.mc` falls back to at most `256` CPU double-precision trials and reports missing WebGPU support while keeping all CPU analyses active.

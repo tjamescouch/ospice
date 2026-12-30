@@ -28,5 +28,6 @@ depends on:
 
 ## invariants
 
-- round-tripping any preset or generated fuzz netlist through schematic rendering and extraction preserves circuit topology and element values
+- round-tripping any preset or any of the `250` generated fuzz netlists through schematic rendering and extraction preserves circuit topology and element values, with no overlapping parts and no wire through a part
+- at most `5 %` of those drawings need a net named at its pins because no wire can reach
 - editing a part on the schematic never strips hand-authored SPICE comments or unrelated lines from the netlist text
