@@ -8,7 +8,7 @@ And of {expressions} and .param, whose names and numbers are known before anythi
     number("2 * r + 1k", params)
 
 viewer/expr.mjs is the same in JavaScript. Functions, grouping and corner cases are ngspice's, which differ between the two.
-if() and limit() are LTspice's and PSpice's, where those agree.
+if() is LTspice's and PSpice's, where those agree, and limit(x, lo, hi) is min(max(x, lo), hi), as in LTspice.
 """
 from __future__ import annotations
 
@@ -151,12 +151,7 @@ def parse(text: str, params: dict[str, float], constant: bool = False) -> Any:
                 raise ValueError(f"Unsupported: the condition of if() in {text!r} is no comparison, and simulators differ on which numbers are true: write it as one, such as v(a) > 0.5")
             return ("?", *args)
         if v == "limit" and len(args) == 3:
-            lo, hi = map(_fixed, args[1:])
-            if lo is None or hi is None:
-                raise ValueError(f"Unsupported: a bound of limit() in {text!r} is no fixed number, and simulators differ where the lower one is above the upper: write min(max(x, lower), upper)")
-            if lo > hi:
-                raise ValueError(f"Unsupported: limit() in {text!r} has its lower bound {lo:g} above its upper bound {hi:g}, where simulators differ")
-            return ("min", ("max", args[0], lo), hi)
+            return ("min", ("max", *args[:2]), args[2])
         if v == "limit" and len(args) == 2:
             raise ValueError(f"Unsupported: limit() with 2 arguments in {text!r} is a random number in ngspice and is not defined elsewhere")
         if v == "ternary_fcn" and len(args) == 3:
