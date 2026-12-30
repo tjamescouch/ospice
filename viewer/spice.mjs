@@ -84,7 +84,7 @@ function complete({kind, args}, tstep, tstop) {
   const a = [...args], fill = n => { while (a.length < n) a.push(0); };
   if (kind === 'sin') { fill(3); a[2] ||= 1 / tstop; }
   else if (kind === 'pulse') {
-    if (a.length === 5) a.push(0);                         // as in ngspice: with TF but no PW, down again at once
+    if (a.length === 5) a.push(0);                         // as in ngspice 47: with TF but no PW, down again at once
     fill(5); a[3] ||= tstep; a[4] ||= tstep;
   } else if (kind === 'exp') { fill(6); a[2] ||= tstep; a[3] ||= tstep; a[4] ||= a[2] + tstep; a[5] ||= tstep; }
   return {kind, args: a};

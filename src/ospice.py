@@ -257,7 +257,7 @@ class WaveformSpec:
             a[2] = a[2] or 1.0 / tstop
         elif self.kind == "pulse":
             if len(a) == 5:
-                a.append(0.0)            # as in ngspice: with TF but no PW, down again at once
+                a.append(0.0)            # as in ngspice 47: with TF but no PW, down again at once
             a += [0.0] * (5 - len(a))
             a[3], a[4] = a[3] or tstep, a[4] or tstep
         elif self.kind == "exp":

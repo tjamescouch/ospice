@@ -6,6 +6,7 @@ without a word, or crashed.
 from __future__ import annotations
 
 import json
+import math
 import pathlib
 import re
 import subprocess
@@ -48,8 +49,32 @@ RUNS = {
     "VALUE": "V1 a 0 1\nR9 a 0 1k\nE1 c 0 VALUE={v(a)*2+v(a)^2}\nR1 c 0 1k\nG1 d 0 VALUE = {1m*v(c,a)}\nR2 d 0 1k\n.op\n.dc V1 -1 1 .25",
 }
 
+# Sources that ngspice's versions read differently, and the same waveform in words that they all agree on. ospice follows 47.
+# 45 has SFFM's two frequencies the other way round, and keeps a PULSE without a width up.
+FM = "B1 a 0 V={{time > {td} ? 1 + 2*sin(6.283185307179586*1000*(time-{td}) + {c} + {mdi}*sin(6.283185307179586*300*(time-{td}) + {m})) : 0}}"
+SPELLED = {
+    "SFFM": FM.format(td=0, c=0, m=0, mdi=3),
+    "SFFM, delay and phases": FM.format(td=0.3005e-3, c=math.radians(60), m=math.radians(30), mdi=3),
+    "SFFM, an index too large": FM.format(td=0, c=0, m=0, mdi=1000 / 300),
+    "PULSE without a width": "V1 a 0 PWL(0 0 .5m 0 .8m 1 1.2m 0)",
+}
 
-@pytest.mark.parametrize("what", RUNS)
+
+@pytest.mark.parametrize("what", SPELLED)
+def test_a_source_against_its_formula_in_ngspice(what):
+    card, rest = RUNS[what].split("\n", 1)
+    spelled = f"* {what}\n{SPELLED[what]}\n{rest}\n.end\n"
+    ref = corpus.oracle(spelled, 32)
+    corpus.settled(spelled, corpus.oracle(spelled, 8), ref)
+    for command in corpus.ENGINES.values():
+        status, detail, ours = corpus.engine(command, f"* {what}\n{card}\n{rest}\n.end\n")
+        assert status == "ok", detail
+        for kind in ref:
+            ratio, detail = corpus.gaps(kind, *ours[kind], ref[kind])[0]
+            assert ratio <= 1, (command[0], detail, ratio)
+
+
+@pytest.mark.parametrize("what", [w for w in RUNS if w not in SPELLED])
 def test_against_ngspice(what):
     deck = f"* {what}\n{RUNS[what]}\n.end\n" if RUNS[what] else "Voltage divider, V1 over R1 and R2\nV1 a 0 5\nR1 a b 1k\nR2 b 0 2k\n.op\n.end\n"
     for engine, r in corpus.judge(deck).items():

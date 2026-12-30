@@ -11,6 +11,7 @@ analog spice netlist parser and modified nodal analysis solver implemented with 
 ## capabilities
 
 - parse spice decks containing `R`, `C`, `L`, coupled `K` inductors, independent `V`/`I` sources (`DC`, `AC`, `SIN`, `PULSE`, `EXP`, `PWL`, `SFFM`), controlled `E`/`G`/`F`/`H` sources, `B` expression sources, `S`/`W` switches, `D`, `M`, `J`, `Q`, `.global` nodes, and nested `.subckt` / `X` hierarchies
+- read `SFFM(VO VA FC MDI FS TD PHASEM PHASEC)` and a `PULSE` without a width as `ngspice` 47 does; version 45 takes `FC` and `FS` the other way round and keeps such a pulse up
 - take a deck's first line as its title, whatever it starts with, as `ngspice` does
 - accept `{expressions}` as values, and `.param` cards and parameters in subcircuits [not-implemented: refused, not ignored; `7` external corpus decks stop there]
 - accept a `.model` card whose brackets span lines without a `+`, and `VDMOS` and `LEVEL=3` transistors [not-implemented: `1` external corpus deck stops at each]
