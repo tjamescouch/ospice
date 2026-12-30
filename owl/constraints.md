@@ -19,7 +19,7 @@
 - hold every shared analysis feature in both the python reference solver and the browser solver to `ngspice` in automated tests, at the limits in [differential-verification](behaviors/differential-verification.md) [partial: `.sens` is held to finite differences only]
 - hold what `ngspice` lacks (`LEVEL=44`, `.optimize`, `.mc`, `.digital`) to theory or to a second implementation
 - sanitize any external spice deck before passing it to `ngspice` in batch mode: strip `.control` blocks, `*#` shell escapes, and `*ng_script` headers, and reject out-of-repository `.include` or file-reading cards
-- refuse unsupported spice elements, analysis directives, model levels, waveforms, and options explicitly by name rather than ignoring unknown tokens; accept without effect only output requests (`.print`, `.plot`, `.save`, `.probe`), ratings and notes in a `.model`, and the options that set tolerances, effort, or printing
+- refuse unsupported spice elements, analysis directives, model levels, waveforms, and options explicitly by name rather than ignoring unknown tokens, and so too `ac=` and `noisy=` on a resistor, a second card of one kind of analysis (a repeated `.op` is harmless), and anything after `.end`; accept without effect only output requests (`.print`, `.plot`, `.save`, `.probe`), ratings and notes in a `.model`, and the options that set tolerances, effort, or printing
 - never answer a question the deck did not ask
 
 ## layout & style

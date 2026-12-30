@@ -20,7 +20,7 @@ const STALE = 3; // Newton steps in a row that are no smaller than one before th
 const NO_BREAKDOWN = [100, 0, 0]; // bv, ibv, hasBv for diode_i_z
 const GMIN_DEFAULT = 1e-12;
 const SUFFIX = {
-  meg: 1e6, mil: 25.4e-6, t: 1e12, g: 1e9, x: 1e6, k: 1e3,
+  meg: 1e6, mil: 25.4e-6, t: 1e12, g: 1e9, k: 1e3,
   m: 1e-3, u: 1e-6, n: 1e-9, p: 1e-12, f: 1e-15,
 };
 
@@ -31,7 +31,7 @@ export function parseVal(tok, params = null) {
   if (!m) throw new Error(`Cannot parse SPICE value: ${tok}`);
   const val = Number(m[1]), suf = m[2].toLowerCase();
   if (!suf) return val;
-  for (const k of ['meg', 'mil', 't', 'g', 'x', 'k', 'm', 'u', 'n', 'p', 'f']) {
+  for (const k of ['meg', 'mil', 't', 'g', 'k', 'm', 'u', 'n', 'p', 'f']) {
     if (suf.startsWith(k)) return val * SUFFIX[k];
   }
   return val;
@@ -129,15 +129,15 @@ function newtonPoly(ts, d, t) {
 const WAVES = {sin: [2, 6], sine: [2, 6], pulse: [2, 7], pwl: [2, Infinity], exp: [2, 6], sffm: [5, 8]};
 
 function parseSourceSpec(rest, params) {
-  let dc = null, acMag = 0, acPhase = 0, wave = null, at = 0;
+  let dc = null, acMag = 0, acPhase = 0, wave = null, at = 0, bare = false;
   const toks = rest.replace(/\b(dc|ac)\s*=/gi, ' $1 ').split(/[\s,()]+/).filter(Boolean);
   const number = () => { if (at < toks.length) try { const v = parseVal(toks[at], params); at++; return v; } catch {} return null; };
   while (at < toks.length) {
     const word = toks[at].toLowerCase(), plain = dc === null ? number() : null;
-    if (plain !== null) { dc = plain; continue; }
+    if (plain !== null) { dc = plain; bare = true; continue; }
     at++;
     let v;
-    if (word === 'dc' && (v = number()) !== null) dc = v;
+    if (word === 'dc' && (v = number()) !== null) dc = bare ? dc : v;       // in ngspice a plain value first wins over DC, and the last DC over the others
     else if (word === 'ac') { acMag = number() ?? 1; acPhase = number() ?? 0; }
     else if (Object.hasOwn(WAVES, word) && !wave) {
       const args = [], [low, high] = WAVES[word], pwl = word === 'pwl';
@@ -287,7 +287,7 @@ function tail(lead, toks, params, line) {
   const extra = {};
   for (const tok of toks) {
     const at = tok.indexOf('='), k = (at < 0 ? tok : tok.slice(0, at)).toLowerCase(), v = tok.slice(at + 1);
-    if (at >= 0 ? lead === 'R' && (k === 'noisy' || k === 'ac') : FLAGS.includes(k) && 'DQJMS'.includes(lead)) continue;       // nothing here depends on these but where Newton starts
+    if (at < 0 && FLAGS.includes(k) && 'DQJMS'.includes(lead)) continue;       // nothing depends on these but where Newton starts
     if (at >= 0 && k === 'ic' && 'DQJM'.includes(lead)) throw new Error(`Unsupported IC on a device: ${line}`);
     if (at >= 0 ? !(cards.INSTANCE[lead] ?? []).includes(k) : !'DQJ'.includes(lead) || 'area' in extra) throw new Error(`Unsupported setting '${tok}': ${line}`);
     extra[at >= 0 ? k : 'area'] = parseVal(at >= 0 ? v : tok, params);
@@ -407,9 +407,11 @@ export function parseDeck(text) {
   const named = [];                                        // [line, node] of each node that a card names, to look for once the parts are read
   const opened = [], outside = [], same = (a, b) => JSON.stringify([a.ports, a.has, a.lines]) === JSON.stringify([b.ports, b.has, b.lines]);
   const around = () => opened.at(-1)?.inside ?? subckts;    // what a body sees: its own subcircuits, then those around its definition
+  let ended = false;
   for (const line of joined) {
     const word = line.split(/\s+/)[0].toLowerCase();
-    if (word === '.end' && !opened.length) break;
+    if (ended) located(line, () => { throw new Error(`Unsupported after .end: ${line}`); });
+    if (word === '.end' && !opened.length) { ended = true; continue; }
     for (const o of opened) o.lines.push(String(line));
     located(line, () => {
       if (word === '.subckt') {
@@ -437,6 +439,7 @@ export function parseDeck(text) {
       if (cmd in TAKES) {
         const n = toks.slice(1).filter(t => cmd !== '.tran' || t.toLowerCase() !== 'uic').length;
         if (!TAKES[cmd].includes(n)) throw new Error(`Cannot parse ${cmd} with ${n} values: ${line}`);
+        if (cmd !== '.op' && analyses.some(a => a.kind === cmd.slice(1))) throw new Error(`Unsupported: a second ${cmd}: ${line}`);
       }
       if (cmd === '.option' || cmd === '.options') {
         for (const m of after(line, 1).matchAll(/([^\s=,]+)(?:\s*=\s*([^\s,]+))?/g)) {
@@ -1046,24 +1049,26 @@ export function circuit(deck, gmin = deck.gmin ?? GMIN_DEFAULT, {only = null} = 
     const largest = v => { let m = 0; for (let i = 0; i < dim; i++) m = Math.max(m, Math.abs(v[i])); return m; };
     let why = '', at = -1;                                // at: the unknown where it went wrong
     const newton = (x, iters, overrides) => {
-      let state = {}, kclErr = 0, step = Infinity, f, dx;
+      let state = {}, kclErr = 0, size = Infinity, f, dx;
       const most = v => v.reduce((k, a, i) => (Math.abs(a) > Math.abs(v[k]) ? i : k), 0);
       for (let it = 1; it <= iters; it++) {
         let r;
         try { r = evalFJ(x, t, overrides, tranCtx, held); } catch (e) { if (!(e instanceof RangeError)) throw e; why = e.message; at = -1; return {x, state, kclErr: Infinity, it, ok: false}; }
         f = r.f; state = r.state; kclErr = largest(r.f);
         if (kclErr < 1e-15 && linear) return {x, state, kclErr, it, ok: true};       // else a node that only GMIN holds could still be off
-        dx = lu.factor(r.J.v).solve(r.f.map(v => -v)); step = largest(dx);
+        dx = lu.factor(r.J.v).solve(r.f.map(v => -v));
+        const step = largest(dx);
         if (lu.singular >= 0 || !(step < 1e20)) { why = 'singular matrix'; at = lu.singular >= 0 ? lu.singular : most(dx); return {x, state, kclErr: Infinity, it, ok: false}; }
         // A small residual alone is not enough: 1e-11 A into 100 kohm is still 1 uV.
         if ((kclErr < 1e-11 && step < 1e-10) || (kclErr < 1e-9 && step < 1e-12)) return {x, state, kclErr, it, ok: true};
-        if (it === 1 || step < least) [least, stale] = [step, 0]; else stale++;
-        if (stale === STALE && kclErr < DRIFT && step < 1e-9 * Math.max(1, largest(x))) return {x, state, kclErr, it, ok: true};       // as at the end: more steps would only move the rounding about
+        size = largest(dx.map((d, i) => d / Math.max(1, Math.abs(x[i]))));       // each unknown by its own size: a large one must not excuse the others
+        if (it === 1 || size < least) [least, stale] = [size, 0]; else stale++;
+        if (stale >= STALE && kclErr < DRIFT && size < 1e-9) return {x, state, kclErr, it, ok: true};       // as at the end: more steps would only move the rounding about
         x = limitStep(x, dx);
       }
-      why = `max residual = ${kclErr.toExponential(2)} A`; at = most(kclErr >= DRIFT ? f : dx);
+      why = `max residual = ${kclErr.toExponential(2)} A`; at = most(kclErr >= DRIFT ? f : dx.map((d, i) => d / Math.max(1, Math.abs(x[i]))));
       // Rounding can hold a circuit with large currents above those limits: then the steps have to be of its size.
-      return {x, state, kclErr, it: iters, ok: kclErr < DRIFT && step < 1e-9 * Math.max(1, largest(x))};
+      return {x, state, kclErr, it: iters, ok: kclErr < DRIFT && size < 1e-9};
     };
     let found = newton(xInit ? Float64Array.from(xInit) : new Float64Array(dim), maxIter, dcOverrides);
     if (!found.ok && !tranCtx) {
@@ -1403,7 +1408,9 @@ export function circuit(deck, gmin = deck.gmin ?? GMIN_DEFAULT, {only = null} = 
     }
     const onoise = new Float64Array(nTot), inoise = new Float64Array(nTot);
     const bvR = new Float64Array(dim), bvI = new Float64Array(dim);
-    if (vinName && vinName in branchIdx) bvR[branchIdx[vinName]] = 1;
+    const vin = deck.elements.find(el => el.name === vinName);
+    if (vin.kind === 'V') bvR[branchIdx[vinName]] = 1;
+    else at(vin).slice(0, 2).forEach((n, i) => { if (n >= 0) bvR[n] += i ? 1 : -1; });       // then the input noise is a current
     for (let k = 0; k < nTot; k++) {
       const w = 2 * Math.PI * freq[k];
       lu.factor(Jdc, Cac.map(c => w * c));
@@ -1415,10 +1422,8 @@ export function circuit(deck, gmin = deck.gmin ?? GMIN_DEFAULT, {only = null} = 
         sv += (zr * zr + zi * zi) * (white + a / freq[k] ** b);
       }
       onoise[k] = Math.sqrt(Math.max(0, sv));
-      if (vinName && vinName in branchIdx) {
-        const [gr, gi] = lu.solve(bvR, bvI);
-        inoise[k] = onoise[k] / Math.max(1e-30, Math.hypot(gr[outI], gi[outI]));
-      }
+      const [gr, gi] = lu.solve(bvR, bvI);
+      inoise[k] = onoise[k] / Math.max(1e-30, Math.hypot(gr[outI], gi[outI]));
     }
     let integ = 0;
     for (let k = 0; k < nTot - 1; k++) integ += 0.5 * (onoise[k] ** 2 + onoise[k + 1] ** 2) * (freq[k + 1] - freq[k]);

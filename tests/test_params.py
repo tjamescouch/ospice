@@ -11,7 +11,7 @@ import corpus
 import ospice
 
 VALUES = """2^3^2 2**3**2 -2^2 2^-1 (-2)^3 (-2)^0.5 pow(-2,3) pwr(-2,3) 7/2 10k 1.5kohm 1e3u 2*3+4 2-3-4 8/2/2 3-2^2 2*-3 log(10) ln(10) log10(100) exp(1)
-int(-2.7) nint(2.5) nint(3.5) floor(-2.5) ceil(2.2) min(1,2) max(1,2) sgn(-3) abs(-2) sqr(3) sqrt(2) 1>2?5:6 1>0?2>1?7:8:9 1<2 1<=1 1==1 1!=2 1<>2 1&&0 1||0 !1 ternary_fcn(1,2,3)
+int(-2.7) nint(2.5) nint(3.5) floor(-2.5) ceil(2.2) min(1,2) max(1,2) sgn(-3) abs(-2) sqr(3) sqrt(2) 1>2?5:6 1>0?2>1?7:8:9 1<2 1<=1 1==1 1!=2 1<>2 1&&0 1||0 !1 ternary_fcn(1,2,3) 2==1<3 3!=2>1 3>2==1 1<3==2 1<2&&0==1<1
 sin(1) cos(1) tan(1) asin(.5) acos(.5) atan(1) arctan(1) sinh(1) cosh(1) tanh(1) asinh(1) acosh(2) atanh(.5) {3} a a*{a-1} b c d""".split()
 CELL = ".subckt S p R=1k K={R*2}\nR1 p q {R}\nR2 q 0 K\n.ends\nV1 a 0 3\nR0 a b 1k\n"
 RUNS = {
@@ -23,7 +23,7 @@ RUNS = {
         "M1 b b 0 0 MM W={w*2} L=w\n.model MM NMOS(VTO={t*700} KP=20u)\nE1 e 0 a b {f/500}\nR2 e 0 {f}\n.ac dec 3 {f/10} {f*10}\n.tran 20u 2m",
     "in a B source": ".param a=-2 g=3m\nV1 a 0 3\nR9 a 0 1k\nB1 b 0 V={a}*V(a)+{a*3}\nR1 b 0 1\nB2 c 0 V=3-a^2\nR2 c 0 1\nG1 d 0 VALUE={g*v(a)}\nR3 d 0 1\nE1 e 0 POLY(1) a 0 {a} {a*2}\nR4 e 0 1\n.op",
     "functions of a B source": "V1 a 0 -2.6\nV2 b 0 .4\n" + "\n".join(f"B{i} o{i} 0 V={e}\nR{i} o{i} 0 1k" for i, e in enumerate(
-        "pwr(v(a),3) pwr(v(a),2) nint(v(a)) floor(v(a)) ceil(v(a)) ternary_fcn(v(a)>0,1,2) asin(v(b)) acos(v(b)) asinh(v(a)) atanh(v(b))".split())) + "\n.op\n.dc V2 -.5 .5 .1",
+        "pwr(v(a),3) pwr(v(a),2) nint(v(a)) floor(v(a)) ceil(v(a)) ternary_fcn(v(a)>0,1,2) asin(v(b)) acos(v(b)) asinh(v(a)) atanh(v(b)) 2==1<3-v(a)*0 3!=2>1+v(a)*0".split())) + "\n.op\n.dc V2 -.5 .5 .1",
     # In a .dc sweep ngspice's time is the value swept, so it is compared with 9.
     "if and limit": ".param a=4 on=1\n" + "\n".join(f"V{i} n{i} 0 {{{e}}}" for i, e in enumerate(
         "limit(5,1,3) limit(0,1,3) limit(2,1,3) limit(1-5,-2,-1) limit(a,a,a) if(a>3,5,6) if(a<3,5,6) if(on,5,6) if(0,5,6) if(!on,a-1,a-2)*2 if(a>3&&a<5,if(a==4,7,8),9) IF(a>3||0,1,2)".split()))
@@ -45,6 +45,13 @@ RUNS = {
     "a model of each": ".subckt S p i=1e-14\nD1 p 0 DD\nQ1 p p 0 QQ\n.model DD D(IS={i})\n.model QQ NPN(IS={i/10} BF='i*1e16')\n.ends\nV1 a 0 3\nR0 a b 1k\nX1 b S\nR2 a c 1k\nX2 c S i=1e-10\n.op",
     "a model that hides one outside": ".model DD D(IS=1e-9)\n.subckt S p\nD1 p 0 DD\n.model DD D(IS=1e-14)\n.ends\nV1 a 0 3\nR0 a b 1k\nX1 b S\nR2 a c 1k\nD2 c 0 DD\n.op",
 }
+
+
+def test_where_braces_part_from_ngspice():
+    """On purpose: ngspice makes 18 of the first, since it takes the minus into the square, and reads mil as milli in braces only (.04)."""
+    for command in corpus.ENGINES.values():
+        op = corpus.engine(command, "t\nV1 a 0 {2*-3^2}\nR1 a 0 1\nV2 b 0 {20mil*2}\nR2 b 0 1\nV3 c 0 20mil\nR3 c 0 1\n.op\n.end\n")[2]["op"][1]
+        assert (op["v(a)"][0], op["v(b)"][0], op["v(c)"][0]) == pytest.approx((-18, 1.016e-3, 508e-6), rel=1e-12)
 
 
 @pytest.mark.parametrize("what", RUNS)
