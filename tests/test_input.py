@@ -47,6 +47,9 @@ RUNS = {
     "POLY": "V1 a 0 1\nV2 b 0 2\nE1 c 0 POLY(2) a 0 b 0 1 2 3 .5 .25 .125\nR1 c 0 1k\nG1 d 0 POLY(1) c 0 0 1m 2u\nR2 d 0 1k\n.op\n.dc V1 -1 1 .25",
     "POLY of currents": "V1 a 0 3\nR1 a 0 1k\nF1 b 0 POLY(1) V1 1m 2 100\nR2 b 0 1k\nH1 c 0 POLY(1) V1 .5 1k\nR3 c 0 1k\n.op\n.dc V1 -1 1 .25",
     "VALUE": "V1 a 0 1\nR9 a 0 1k\nE1 c 0 VALUE={v(a)*2+v(a)^2}\nR1 c 0 1k\nG1 d 0 VALUE = {1m*v(c,a)}\nR2 d 0 1k\n.op\n.dc V1 -1 1 .25",
+    "noise into a current source": "I1 0 a 1m AC 1\nR1 a 0 1k\nR2 a b 1k\nC1 b 0 100n\nR3 b 0 2k\n.noise v(b) I1 dec 5 10 100k",
+    "a plain value before DC": "V1 a 0 5 DC 6 AC 1\nR1 a 0 1k\nV2 b 0 DC 5 DC 6\nR2 b 0 1k\n.op",
+    "x is no suffix": "V1 a 0 1x\nR1 a 0 2kx\n.op",
 }
 
 # Sources that ngspice's versions read differently, and the same waveform in words that they all agree on. ospice follows 47.
@@ -95,6 +98,8 @@ REFUSED = [
     ("K1 L1 L2 .9", "l1"), ("L1 b 0 1u\nK1 L1 L9 .9", "l9"), ("L1 b 0 1u\nL2 c 0 1u\nK1 L1 L2 .9 3", "3"), ("L1 b 0 1u\nL2 c 0 1u\nK1 L1 L2 1.5", "1.5"),
     ("E1 c 0 TABLE {v(a)}=(0,0) (1,1)\nR3 c 0 1", "TABLE"), ("E1 c 0 LAPLACE {v(a)} {1/s}\nR3 c 0 1", "LAPLACE"), ("E1 c 0 a 0 2 TC1=1\nR3 c 0 1", "TC1"), ("G1 c 0 a 0 2 M=2\nR3 c 0 1", "M=2"),
     ("F1 c 0 V1 2 M=2\nR3 c 0 1", "M=2"), ("E1 c 0 POLY(2) a 0 1 2\nR3 c 0 1", "POLY"), ("E1 c 0 POLY(1) a 0 2\nR3 c 0 1", "POLY"), (".ac dec 5 10 1", "rise"), (".ac dec 5 0 10", "above zero"), ("E1 c 0 a", "incomplete"), ("X1", "incomplete"), ("E1 c 0 VALUE=\nR3 c 0 1", "VALUE"),
+    ("R3 b 0 1k ac=2k", "ac=2k"), ("R3 b 0 1k noisy=0", "noisy=0"), (".tran 1u 2u\n.tran 1u 4u", "second .tran"), (".dc V1 0 1 .1\n.dc V1 0 2 .1", "second .dc"), (".ac dec 5 1 10\n.ac dec 5 1 10", "second .ac"),
+    (".noise v(b) V1 dec 5 1 10\n.noise v(a) V1 dec 5 1 10", "second .noise"), (".sens v(a)\n.sens v(b)", "second .sens"), (".end\nR3 b 0 1k", "after .end: R3"),
     ("R1 a 0 5", "r1"), ("D1 b 0 DM\n.model DM D(BFF=1)", "BFF"), ("Q1 b b 0 QM\n.model QM NPN(TBF1=1m)", "TBF1"), ("J1 b 0 0 JM\n.model JM NJF(VTOTC=1m)", "VTOTC"),
     ("M1 b b 0 0 MM\n.model MM NMOS(THETA=.1)", "THETA"), ("S1 b 0 a 0 SM\n.model SM SW(VON=1)", "VON"), ("D1 b 0 DM\n.model DM D(IS=1n junk)", "junk"),
 ]

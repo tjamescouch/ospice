@@ -3,11 +3,15 @@ from __future__ import annotations
 
 import json
 import math
+import pathlib
 import subprocess
+import sys
 
 import numpy as np
 import pytest
 
+sys.path.insert(0, str(pathlib.Path(__file__).parent / "corpus"))
+import corpus
 import ngspice_oracle
 import ospice
 from test_ngspice import browser_engine, python_engine, worst
@@ -45,6 +49,18 @@ def test_strong_inversion_is_the_square_law_ngspice_computes(engine):
     ours = ENGINES[engine](deck.format(m="mn44"))["dc"][1]["i(vd)"]
     ref = ngspice_oracle.run(deck.format(m="mn1"), vt=ospice.VT_NOM)["dc"]
     assert np.max(np.abs(np.asarray(ours) / ref["i(vd)"] - 1.0)) < 2e-3
+
+
+@both
+@pytest.mark.parametrize("card", [".options temp=-40", ".options temp=85", ".temp 150", ".options temp=60 tnom=40"])
+@pytest.mark.parametrize("kind,sign", [("NMOS", ""), ("PMOS", "-")])
+def test_strong_inversion_has_level_1s_temperature(engine, card, kind, sign):
+    """Threshold, surface potential and mobility move as ngspice moves them for level 1: the current falls by a fifth from 27 to 85 C."""
+    deck = (f"* hot\nVd d 0 {sign}5\nVg g 0 {sign}2\nM1 d g 0 0 m W=10u L=1u\n.model m {kind}(LEVEL={{level}} VTO={sign}0.5 KP=2e-4 GAMMA=0 PHI=0.7)\n"
+            f"{card}\n.op\n.dc Vg {sign}1.5 {sign}3 {sign}0.25\n.end\n")
+    ours = ENGINES[engine](deck.format(level=44))["dc"][1]["i(vd)"]
+    ref = corpus.oracle(deck.format(level=1), 8)["dc"]["i(vd)"]
+    assert np.max(np.abs(np.asarray(ours) / ref - 1.0)) < 2e-3
 
 
 def test_sixteen_capacitances_are_the_derivatives_of_four_charges_that_sum_to_zero():

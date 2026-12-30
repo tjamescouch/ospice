@@ -10,6 +10,7 @@ export const PROBE = '([vi])\\s*\\(\\s*([^\\s,()]+)\\s*(?:,\\s*([^\\s,()]+)\\s*)
 const PROBE_AT = new RegExp(`\\s*${PROBE}`, 'y');
 const SUFFIX = [['meg', 1e6], ['mil', 25.4e-6], ['t', 1e12], ['g', 1e9], ['k', 1e3], ['m', 1e-3], ['u', 1e-6], ['n', 1e-9], ['p', 1e-12], ['f', 1e-15]];
 const BINARY = [['||'], ['&&'], ['==', '!=', '<>'], ['<', '>', '<=', '>='], ['+', '-'], ['*', '/']];
+const FLAT = [...BINARY.slice(0, 2), BINARY.slice(2, 4).flat(), ...BINARY.slice(4)];       // ngspice has all comparisons on one level in {braces}: {2==1<3} is 1, and 0 in a B source
 const exp = x => Math.exp(Math.min(x, 700));
 // Each function of one argument with its derivative.
 const FN1 = {
@@ -61,10 +62,11 @@ export function parse(text, names = {}, constant = false) {
     need(':');
     return {op: '?', args: [c, a, ternary()]};
   };
+  const levels = constant ? FLAT : BINARY;
   const binary = level => {
-    if (level === BINARY.length) return unary();
+    if (level === levels.length) return unary();
     let left = binary(level + 1);
-    for (let op; (op = take(...BINARY[level]));) left = {op: op === '/' && constant ? 'div' : op, args: [left, binary(level + 1)]};
+    for (let op; (op = take(...levels[level]));) left = {op: op === '/' && constant ? 'div' : op, args: [left, binary(level + 1)]};
     return left;
   };
   const unary = () => (take('-') ? {op: 'neg', args: [unary()]} : take('!') ? {op: '!', args: [unary()]} : take('+') ? unary() : power());
