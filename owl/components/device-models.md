@@ -17,7 +17,7 @@ constitutive current and terminal-charge equations for nonlinear semiconductor d
 - derive all 16 Ward-Dutton mosfet transcapacitances symbolically from terminal charges `(QG, QD, QS, QB)`
 - evaluate n-channel and p-channel jfet drain current, gate-junction leakage, and depletion capacitances
 - evaluate npn and pnp Gummel-Poon bjt transport currents, high-level injection base-charge knee, Early effect, internal terminal resistances, bias-dependent transit time (`XTF`, `VTF`, `ITF`), split base-collector capacitance (`XCJC`), and substrate capacitance [partial: base resistance `RB` is constant; `IRB`, and `RBM` below `RB`, are refused by name]
-- scale device saturation currents, junction potentials, mobilities, and threshold voltages to `.temp`, `.options temp`/`tnom`, and per-instance `temp`/`dtemp` matching `ngspice` [partial: one operating temperature per run: a `.temp` list is refused by name. `LEVEL=44` scales its thermal voltage and junctions only, not `VTO`, `KP`, or `PHI`, so its strong-inversion current is the same at `27 C` and `85 C` where level 1 loses `18 %`]
+- scale device saturation currents, junction potentials, mobilities, and threshold voltages to `.temp`, `.options temp`/`tnom`, and per-instance `temp`/`dtemp` matching `ngspice` [partial: one operating temperature per run: a `.temp` list is refused by name]
 - evaluate Millar variational dc co-content whose stationary point matches the modified nodal analysis operating point within `1e-10 V` [partial: measured `2e-11 V`, but the test only requires `1e-9 V`]
 - support foundry `BSIM3`, `BSIM4`, or `PSP` compact mosfet model cards [not-implemented: only level-1 and continuous-inversion `LEVEL=44` mosfet models exist; other `LEVEL` numbers are refused by name]
 

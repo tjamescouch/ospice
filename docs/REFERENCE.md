@@ -36,6 +36,8 @@ Smooth from weak to strong inversion with charge-conserving terminal charges sum
 | `UCRIT` | Velocity-saturation critical field (`V/m`) | off |
 | `COX` or `TOX` | Oxide capacitance (`F/m²`) or thickness (`m`) | no channel charge |
 
+Temperature moves `VTO`, `PHI` and `KP` as it does for level 1, and the thermal voltage with them.
+
 ## Differentiable Sizing (`.optimize`), Monte Carlo (`.mc`), and Mixed-Signal Verilog (`.digital`)
 
 - **`.optimize`** (`src/optimize.py`, `viewer/optimize.mjs`): Adjoint MNA sensitivity gradients + multi-start L-BFGS-B over `R`, `C`, `L`, source/gain values, and MOSFET `.W`/`.L` against `ac_db`, `ac_phase`, `ugf`, `pm`, `dc`, and `tran` targets.

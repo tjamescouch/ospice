@@ -103,6 +103,12 @@ export const mosSize = (mp, extra) => [extra?.w ?? mp.w ?? 100e-6, Math.max(1e-1
 
 // {pol, ekv, channel: arguments of mos_ids or ekv_ids, charge: arguments of ekv_q* or mos_meyer or null, cgs, cgd, cgb,
 //  bulk: the drain and source junctions as [Is, kT/q, bottom C, PB, MJ, sidewall C, MJSW]}
+// Threshold (its sign that of an NMOS), surface potential and KP at t, by SPICE's laws for level 1.
+function mosHeat(pol, vth, phi, gam, kp, t, tnom) {
+  const phiT = potential(phi, t, tnom)[0];
+  return [vth - gam * Math.sqrt(phi) + pol * 0.5 * (gap(tnom) - gap(t)) + 0.5 * (phiT - phi) + gam * Math.sqrt(phiT), phiT, kp / (t / tnom) ** 1.5];
+}
+
 export function mos({type, params: mp}, extra, temp, tnom) {
   const pol = type === 'pmos' ? -1 : 1, t = temperature(extra, temp), m = extra?.m ?? 1, ekv = mp.level === EKV_LEVEL, ut = thermal(t);
   const [w1, l, cox] = mosSize(mp, extra), w = w1 * m, pb = mp.pb ?? 0.8, mj = mp.mj ?? 0.5, mjsw = mp.mjsw ?? 0.5;
@@ -112,8 +118,9 @@ export function mos({type, params: mp}, extra, temp, tnom) {
     (mp[own] ?? (mp.cj ?? 0) * (extra?.[area] ?? 0)) * m * grow, pbT, mj, (mp.cjsw ?? 0) * (extra?.[edge] ?? 0) * m * growSw, mjsw]);
   const out = {pol, ekv, bulk, cgs: (mp.cgs ?? 0) * m + (mp.cgso ?? 0) * w, cgd: (mp.cgd ?? 0) * m + (mp.cgdo ?? 0) * w, cgb: (mp.cgbo ?? 0) * l * m};
   if (ekv) {
-    const vto = mp.vto ?? mp.vt0 ?? 0.7 * pol, vth = pol < 0 && vto < 0 ? Math.abs(vto) : pol * vto, phi = mp.phi ?? 0.7, gam = mp.gamma ?? 0.5, eta = mp.eta ?? 0;
-    return {...out, channel: [vth, phi, gam, ((mp.kp ?? 1.2e-4) * w) / l, mp.lambda ?? 0, eta, mp.ucrit > 0 ? 1 / (mp.ucrit * l) : 0, ut], charge: cox > 0 ? [vth, phi, gam, eta, cox * w * l, ut] : null};
+    const vto = mp.vto ?? mp.vt0 ?? 0.7 * pol, gam = mp.gamma ?? 0.5, eta = mp.eta ?? 0;
+    const [vth, phi, kp] = mosHeat(pol, pol < 0 && vto < 0 ? Math.abs(vto) : pol * vto, mp.phi ?? 0.7, gam, mp.kp ?? 1.2e-4, t, tnom);
+    return {...out, channel: [vth, phi, gam, (kp * w) / l, mp.lambda ?? 0, eta, mp.ucrit > 0 ? 1 / (mp.ucrit * l) : 0, ut], charge: cox > 0 ? [vth, phi, gam, eta, cox * w * l, ut] : null};
   }
   // What the card leaves out follows from the oxide and the doping, where it gives those.
   let phi = mp.phi ?? 0.6, gam = mp.gamma ?? 0, vto = mp.vto ?? mp.vt0 ?? 0;
@@ -125,9 +132,8 @@ export function mos({type, params: mp}, extra, temp, tnom) {
     gam = mp.gamma ?? Math.sqrt(2 * EPS_SI * Q_ELEM * doping) / cox;
     vto = mp.vto ?? mp.vt0 ?? -0.5 * pol * gap(tnom) - 0.5 * pol * phi + pol * (gam * Math.sqrt(phi) + phi);     // a gate of the opposite doping to the bulk (TPG = 1)
   }
-  const phiT = potential(phi, t, tnom)[0];
-  const vth = pol * (vto - pol * gam * Math.sqrt(phi) + 0.5 * (gap(tnom) - gap(t)) + pol * 0.5 * (phiT - phi) + pol * gam * Math.sqrt(phiT));
-  return {...out, channel: [vth, ((kp / (t / tnom) ** 1.5) * w) / l, mp.lambda ?? 0, gam, phiT], charge: cox > 0 ? [vth, gam, phiT, cox * w * l] : null};
+  const [vth, phiT, kpT] = mosHeat(pol, pol * vto, phi, gam, kp, t, tnom);
+  return {...out, channel: [vth, (kpT * w) / l, mp.lambda ?? 0, gam, phiT], charge: cox > 0 ? [vth, gam, phiT, cox * w * l] : null};
 }
 
 // {pol, channel: [VTO, BETA, LAMBDA], gate: [Is, kT/q, CGS, CGD, PB]}
