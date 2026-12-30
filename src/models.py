@@ -132,6 +132,13 @@ def mos_size(mp: dict[str, float], extra: dict[str, float]) -> tuple[float, floa
     return w, max(1e-12, l - 2.0 * mp.get("ld", 0.0)), mp.get("cox", EPS_OX / mp["tox"] if mp.get("tox", 0.0) > 0.0 else 0.0)
 
 
+def _mos_heat(pol: float, vth: float, phi: float, gam: float, kp: float, t: float, tnom: float) -> tuple[float, float, float]:
+    """Threshold (its sign that of an NMOS), surface potential and KP at t, by SPICE's laws for level 1."""
+    phi_t = _potential(phi, t, tnom)[0]
+    vth_t = vth - gam * math.sqrt(phi) + pol * 0.5 * (_gap(tnom) - _gap(t)) + 0.5 * (phi_t - phi) + gam * math.sqrt(phi_t)
+    return vth_t, phi_t, kp / (t / tnom) ** 1.5
+
+
 def mos(mtype: str, mp: dict[str, float], extra: dict[str, float], temp: float, tnom: float) -> Mos:
     pol, t, m, ekv = -1.0 if mtype == "pmos" else 1.0, temperature(extra, temp), extra.get("m", 1.0), mp.get("level", 1.0) == EKV_LEVEL
     w, l, cox = mos_size(mp, extra)
@@ -150,10 +157,10 @@ def mos(mtype: str, mp: dict[str, float], extra: dict[str, float], temp: float, 
     caps = (cap("cgs") + mp.get("cgso", 0.0) * w, cap("cgd") + mp.get("cgdo", 0.0) * w, mp.get("cgbo", 0.0) * l * m)
     if ekv:
         vto = _first(mp, "vto vt0", 0.7 * pol)
-        kp, phi, gam, eta = mp.get("kp", 1.2e-4) * w / l, mp.get("phi", 0.7), mp.get("gamma", 0.5), mp.get("eta", 0.0)
+        kp, phi, gam, eta = mp.get("kp", 1.2e-4), mp.get("phi", 0.7), mp.get("gamma", 0.5), mp.get("eta", 0.0)
         ivc = 1.0 / (mp["ucrit"] * l) if mp.get("ucrit", 0.0) > 0.0 else 0.0
-        vth = abs(vto) if pol < 0 and vto < 0 else pol * vto
-        return Mos(pol, True, (vth, phi, gam, kp, mp.get("lambda", 0.0), eta, ivc, vt(t)), (vth, phi, gam, eta, cox * w * l, vt(t)) if cox > 0.0 else (), *caps, tuple(bulk))
+        vth, phi, kp = _mos_heat(pol, abs(vto) if pol < 0 and vto < 0 else pol * vto, phi, gam, kp, t, tnom)
+        return Mos(pol, True, (vth, phi, gam, kp * w / l, mp.get("lambda", 0.0), eta, ivc, vt(t)), (vth, phi, gam, eta, cox * w * l, vt(t)) if cox > 0.0 else (), *caps, tuple(bulk))
     # What the card leaves out follows from the oxide and the doping, where it gives those.
     phi, gam, kp = mp.get("phi", 0.6), mp.get("gamma", 0.0), mp.get("kp", mp.get("uo", 600.0) * 1e-4 * cox if cox > 0.0 else 2e-5)
     vto = _first(mp, "vto vt0", 0.0)
@@ -165,10 +172,8 @@ def mos(mtype: str, mp: dict[str, float], extra: dict[str, float], temp: float, 
         gam = mp.get("gamma", math.sqrt(2.0 * EPS_SI * Q_ELEM * doping) / cox)
         # Gate of the opposite doping to the bulk (TPG = 1).
         vto = _first(mp, "vto vt0", -0.5 * pol * _gap(tnom) - 0.5 * pol * phi + pol * (gam * math.sqrt(phi) + phi))
-    phi_t = _potential(phi, t, tnom)[0]
-    vto_t = vto - pol * gam * math.sqrt(phi) + 0.5 * (_gap(tnom) - _gap(t)) + pol * 0.5 * (phi_t - phi) + pol * gam * math.sqrt(phi_t)
-    kp_t = kp / (t / tnom) ** 1.5 * w / l
-    return Mos(pol, False, (pol * vto_t, kp_t, mp.get("lambda", 0.0), gam, phi_t), (pol * vto_t, gam, phi_t, cox * w * l) if cox > 0.0 else (), *caps, tuple(bulk))
+    vth, phi, kp = _mos_heat(pol, pol * vto, phi, gam, kp, t, tnom)
+    return Mos(pol, False, (vth, kp * w / l, mp.get("lambda", 0.0), gam, phi), (vth, gam, phi, cox * w * l) if cox > 0.0 else (), *caps, tuple(bulk))
 
 
 class Jfet(NamedTuple):
