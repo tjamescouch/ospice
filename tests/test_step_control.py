@@ -7,6 +7,7 @@ import subprocess
 import numpy as np
 import pytest
 
+import equations
 import ospice
 
 V, TD, EDGE, WIDTH, PERIOD, STOP = 5.0, 1e-6, 10e-9, 1e-6, 100e-6, 1e-3
@@ -54,3 +55,14 @@ def test_sparse_pulse_train_takes_a_quarter_of_the_steps_at_equal_accuracy(engin
     assert err < 1e-3 * V
     # Four times the steps, or more, and the fixed step is still the less accurate of the two.
     assert fixed_steps >= 4 * steps and fixed_err > err
+
+
+def test_newton_stops_where_rounding_does(monkeypatch):
+    """150 uF at a step of 40 ps is 7e6 S, which makes 2e-9 A of the rounding of 5 V: no iteration gets below that."""
+    solves, evaluate, solve = [0], equations.Equations.evaluate, ospice.MNACircuit._solve
+    monkeypatch.setattr(equations.Equations, "evaluate", lambda self, *a: solves.append(solves.pop() + 1) or evaluate(self, *a))
+    monkeypatch.setattr(ospice.MNACircuit, "_solve", lambda self, *a: solves.append(0) or solve(self, *a))
+    r = ospice.simulate("* a switched converter\nV1 a 0 28\nVc c 0 PULSE(0 5 0 10n 10n .95u 5u)\nS1 a s c 0 SM\n.model SM SW(RON=.05 ROFF=1MEG VT=2.5 VH=.1)\nD1 0 s DM\n.model DM D(IS=2e-6 N=1.05 RS=.015 CJO=300p)\n"
+                        "L1 s o 22u\nC1 o e 150u IC=5\nR1 e 0 5m\nR2 o 0 1.667\n.tran 10n 20u 0 10n uic\n.end")["tran"]
+    assert r["worst_kcl"] > 1e-9            # it does get into that
+    assert max(solves) <= ospice.PREDICTED_ITERATIONS and np.mean(solves) < 10, (max(solves), np.mean(solves))
