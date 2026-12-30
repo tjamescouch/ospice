@@ -70,7 +70,7 @@ def test_a_source_against_its_formula_in_ngspice(what):
         status, detail, ours = corpus.engine(command, f"* {what}\n{card}\n{rest}\n.end\n")
         assert status == "ok", detail
         for kind in ref:
-            ratio, detail = corpus.gaps(kind, *ours[kind], ref[kind])[0]
+            ratio, detail, _ = corpus.gaps(kind, *ours[kind], ref[kind])[0]
             assert ratio <= 1, (command[0], detail, ratio)
 
 
