@@ -145,3 +145,15 @@ def test_every_model_parameter_of_ngspice_has_a_place(device, kind):
     assert len(names) >= 5
     polarity = {"d", "npn", "pnp", "nmos", "pmos", "njf", "pjf", "sw", "csw"} - ({"d"} if kind == "q" else set())
     assert [n for n in names if n.lower() not in polarity | set(models.READ[kind]) | set(models.REFUSED[kind]) | set(models.ALIASES[kind]) | set(models.NOTES[kind])] == []
+
+
+@pytest.mark.parametrize("circuit,names", [
+    ("V1 a 0 1\nV2 a 0 2\nR1 a 0 1k", {"i(v1)", "i(v2)"}),                    # two sources fight: no current settles it
+    ("V1 a 0 1\nV2 a 0 1\nR1 a 0 1k", {"i(v1)", "i(v2)"}),                    # they agree, but share the current in no particular way
+    ("V1 a 0 1\nR1 a 0 1k\nL1 a c 1m\nL2 c a 1m\nR2 c 0 1k", {"i(l1)", "i(l2)"}),
+    ("V1 a 0 1\nR1 a b 1k\nB1 b 0 I=v(b)>0.5?1m:-1m", {"v(b)"}),               # its current jumps past the answer
+])
+def test_a_circuit_without_an_answer_names_the_place(circuit, names):
+    for engine, command in corpus.ENGINES.items():
+        status, detail, _ = corpus.engine(command, f"* stuck\n{circuit}\n.op\n.end\n")
+        assert status == "unsolved" and any(f"at {n}:" in detail for n in names), (engine, status, detail)

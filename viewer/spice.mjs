@@ -1042,20 +1042,22 @@ export function circuit(deck, gmin = deck.gmin ?? GMIN_DEFAULT, {only = null} = 
 
   function solveHeld(xInit, t, dcOverrides, tranCtx, held, maxIter) {
     const largest = v => { let m = 0; for (let i = 0; i < dim; i++) m = Math.max(m, Math.abs(v[i])); return m; };
-    let why = '';
+    let why = '', at = -1;                                // at: the unknown where it went wrong
     const newton = (x, iters, overrides) => {
-      let state = {}, kclErr = 0, step = Infinity;
+      let state = {}, kclErr = 0, step = Infinity, f, dx;
+      const most = v => v.reduce((k, a, i) => (Math.abs(a) > Math.abs(v[k]) ? i : k), 0);
       for (let it = 1; it <= iters; it++) {
-        let r, dx;
-        try { r = evalFJ(x, t, overrides, tranCtx, held); } catch (e) { if (!(e instanceof RangeError)) throw e; why = e.message; return {x, state, kclErr: Infinity, it, ok: false}; }
-        state = r.state; kclErr = largest(r.f);
+        let r;
+        try { r = evalFJ(x, t, overrides, tranCtx, held); } catch (e) { if (!(e instanceof RangeError)) throw e; why = e.message; at = -1; return {x, state, kclErr: Infinity, it, ok: false}; }
+        f = r.f; state = r.state; kclErr = largest(r.f);
         if (kclErr < 1e-15 && linear) return {x, state, kclErr, it, ok: true};       // else a node that only GMIN holds could still be off
         dx = lu.factor(r.J.v).solve(r.f.map(v => -v)); step = largest(dx);
-        if (!(step < 1e20)) { why = 'singular matrix'; return {x, state, kclErr: Infinity, it, ok: false}; }
+        if (lu.singular >= 0 || !(step < 1e20)) { why = 'singular matrix'; at = lu.singular >= 0 ? lu.singular : most(dx); return {x, state, kclErr: Infinity, it, ok: false}; }
         // A small residual alone is not enough: 1e-11 A into 100 kohm is still 1 uV.
         if ((kclErr < 1e-11 && step < 1e-10) || (kclErr < 1e-9 && step < 1e-12)) return {x, state, kclErr, it, ok: true};
         x = limitStep(x, dx);
       }
+      why = `max residual = ${kclErr.toExponential(2)} A`; at = most(kclErr >= DRIFT ? f : dx);
       // Rounding can hold a circuit with large currents above those limits: then the steps have to be of its size.
       return {x, state, kclErr, it: iters, ok: kclErr < DRIFT && step < 1e-9 * Math.max(1, largest(x))};
     };
@@ -1080,7 +1082,7 @@ export function circuit(deck, gmin = deck.gmin ?? GMIN_DEFAULT, {only = null} = 
         } finally { shunt = 0; }
       }
     }
-    if (!found.ok) throw new Error(`KCL failed to converge: ${why || `max residual = ${found.kclErr.toExponential(2)} A`}`);
+    if (!found.ok) throw new Error(`KCL failed to converge${at < 0 ? '' : ` at ${[...[...nodes, ...internal].map(n => `v(${n})`), ...branchElems.map(e => `i(${e.name})`)][at]}`}: ${why}`);
     return found;
   }
 
@@ -1373,22 +1375,24 @@ export function circuit(deck, gmin = deck.gmin ?? GMIN_DEFAULT, {only = null} = 
     const outI = nodeIdx[outNode], eR = new Float64Array(dim), eI = new Float64Array(dim);
     eR[outI] = 1;
     // Each source as [from, to, white, a, b]: current noise white + a / f^b, in A^2/Hz.
+    // GMIN's current counts as any other does, as in ngspice: a part that is off has nothing else.
     const sources = [];
     for (const el of deck.elements) {
       const i1 = at(el)?.[0] ?? -1, i2 = at(el)?.[1] ?? -1;
       if (el.kind === 'R') sources.push([i1, i2, (4 * BOLTZMANN_K * tempOf(el)) / Math.max(1e-15, valueOf(el)), 0, 1]);
       else if (el.kind === 'D') {
-        const id = Math.abs(diodeAt(el, xOp)[0] - gmin * (vNode(xOp, at(el)[0]) - vNode(xOp, at(el)[1])));
+        const id = Math.abs(diodeAt(el, xOp)[0]);
         sources.push([i1, i2, 2 * Q_ELEM * id, ...flicker(el, id)]);
       } else if (el.kind === 'M') {
         sources.push([at(el)[0], at(el)[2], ...mosNoise(el, xOp)]);
       } else if (el.kind === 'J') {
-        const [nd, ng, ns] = at(el), {pol, channel: [vto, beta, lam]} = jfetParams(el);
+        const [nd, ng, ns] = at(el), {pol, channel: [vto, beta, lam], gate: [Is, ut]} = jfetParams(el);
         const a = [pol * (vNode(xOp, ng) - vNode(xOp, ns)), pol * (vNode(xOp, nd) - vNode(xOp, ns)), vto, beta, lam, 0];
-        sources.push([nd, ns, (8 / 3) * BOLTZMANN_K * tempOf(el) * Math.abs(SEL.jfet_gm(...a)), ...flicker(el, SEL.jfet_ids(...a))]);
+        const drain = SEL.jfet_ids(...a) - SEL.diode_i_z(a[0] - a[1], Is, ut, ...NO_BREAKDOWN, gmin);      // the gate's junction included
+        sources.push([nd, ns, (8 / 3) * BOLTZMANN_K * tempOf(el) * Math.abs(SEL.jfet_gm(...a)), ...flicker(el, drain)]);
       } else if (el.kind === 'Q') {
         const [nc, nb, ne] = at(el), {pol, currents} = bjtParams(el);
-        const [ic, ib] = SEL.bjt_currents(...bjtBias(el, xOp, pol), ...currents, 0).map(Math.abs);
+        const [ic, ib] = SEL.bjt_currents(...bjtBias(el, xOp, pol), ...currents, gmin).map(Math.abs);
         sources.push([nc, ne, 2 * Q_ELEM * ic, 0, 1]);
         sources.push([nb, ne, 2 * Q_ELEM * ib, ...flicker(el, ib)]);
       }
@@ -1472,12 +1476,13 @@ export function circuit(deck, gmin = deck.gmin ?? GMIN_DEFAULT, {only = null} = 
         const [sk, pts, fstart, fstop] = args;
         const freq = freqGrid(sk, pts, fstart, fstop), nTot = freq.length;
         const {Cac, br, bi} = buildAcReactive(opBase.x);
-        const columns = () => nodes.map(() => new Float64Array(nTot)), named = cols => Object.fromEntries(nodes.map((k, i) => [`v(${k})`, cols[i]]));
-        const re = columns(), im = columns(), magDb = columns(), phaseDeg = columns();
+        const traced = [...nodes.map(n => [`v(${n})`, nodeIdx[n]]), ...branchElems.map(e => [`i(${e.name})`, branchIdx[e.name]])];       // re and im have the currents too; the plot is of voltages
+        const columns = of => of.map(() => new Float64Array(nTot)), named = cols => Object.fromEntries(cols.map((c, i) => [traced[i][0], c]));
+        const re = columns(traced), im = columns(traced), magDb = columns(nodes), phaseDeg = columns(nodes);
         for (let k = 0; k < nTot; k++) {
           const w = 2 * Math.PI * freq[k];
           const [xr, xi] = lu.factor(JdcBase, Cac.map(c => w * c)).solve(br, bi);
-          for (let i = 0; i < nodes.length; i++) { re[i][k] = xr[i]; im[i][k] = xi[i]; }
+          traced.forEach(([, at], i) => { re[i][k] = xr[at]; im[i][k] = xi[at]; });
         }
         for (let i = 0; i < nodes.length; i++) for (let k = 0; k < nTot; k++) {
           const vr = re[i][k], vi = im[i][k];

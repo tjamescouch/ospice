@@ -3,6 +3,7 @@
     python tests/corpus/corpus.py [--filter x] [--offline] [--update-baseline] [--report-md f] [--report-json f]
 
 manifest.json names the decks and the commit each comes from; baseline.json records how each fares.
+A circuit with several operating points lists those it may rest at as "points", some node voltages each; see at_rest.
 Where rounding decides how a deck fails, its entry reads "unsolved|wrong"; add the second word by hand.
 A downloaded deck is untrusted. ngspice runs commands, shell commands among them, from a .control block, a line
 that starts with *# and a file that starts with *ng_script, so none of these reaches it: only the analyses a
@@ -26,10 +27,12 @@ import urllib.parse
 import urllib.request
 
 import numpy as np
+import scipy.linalg
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path[:0] = [str(ROOT / "src"), str(ROOT), str(HERE.parent)]
+import equations
 import ngspice_oracle
 import ospice
 
@@ -37,11 +40,12 @@ ENGINES = {"python": [sys.executable, str(HERE / "run_python.py")], "browser": [
 REL, FLOOR, TRAN_REL = 1e-6, 1e-9, 5e-3         # test_ngspice.py's limits
 SECONDS = 120     # ends a hang; a slow machine needs twice the time of a fast one for the same steps
 ANALYSES = ("op", "dc", "ac", "tran", "noise")
-# ok        every node voltage and source current is within the limits
+# ok        every node voltage and source current is within the limits, if need be from another operating point: at_rest
 # wrong     the engine answered, and the answer is not ngspice's
 # refused   it said that it cannot read the deck
 # unsolved  it read the deck and found no solution
 # crash     any other error            timeout   no answer in SECONDS
+ANOTHER = "another valid point"
 STATUSES = ("ok", "wrong", "refused", "unsolved", "crash", "timeout")
 
 
@@ -305,18 +309,67 @@ def engine(command: list[str], deck: str) -> tuple[str, str, dict]:
     return ("refused" if re.search(r"Cannot parse|Unsupported|Unknown|expects|needs", line) else "crash"), line, {}
 
 
-def judge(deck: str) -> dict[str, dict]:
+def reference(deck: str) -> dict[str, dict[str, np.ndarray]]:
     ref = oracle(deck, 32)
     if re.search(r"^\.tran\b", deck, flags=re.I | re.M):
         settled(deck, oracle(deck, 8), ref)
-    out = {}
+    return ref
+
+
+def apart(ours: dict, ref: dict) -> tuple[float, str]:
+    """The worst gap of all analyses."""
+    return max((gaps(k, *ours[k], ref[k])[0] if k in ours else (np.inf, f"no .{k}")) for k in ref)
+
+
+def at_rest(deck: str, values: dict[str, float], points: list[dict[str, float]]) -> str:
+    """Why the circuit cannot rest at these voltages and currents, or "" if it can.
+
+    It has to be a point that the deck's entry lists, solve the equations as closely as Newton's method has to, and be
+    stable: x' = -C^-1 G x must die out, so the eigenvalues of G^-1 C, its time constants, are not negative.
+    """
+    if not any(all(abs(values.get(f"v({n})", np.inf) - v) <= 1e-5 * abs(v) + FLOOR for n, v in p.items()) for p in points):
+        return "not a listed operating point"
+    circuit = ospice.MNACircuit(ospice.parse_deck(deck))
+    names = [f"v({n})" for n in circuit.node_idx] + [f"i({el.name})" for el in circuit.branch_elems]
+    if missing := [n for n in names if n not in values]:
+        return f"no {missing[0]} to check the operating point with"
+    circuit.solve_nr()                              # puts the switches where they rest
+    x = np.array([values[n] for n in names])
+    f, G, _ = circuit.eval_residual_and_jacobian(x)
+    kcl, step = float(abs(f).max()), float(abs(np.linalg.solve(G, f)).max())
+    if not equations.settled(kcl, step):
+        return f"not an operating point: {kcl:.1e} A are left over"
+    times = scipy.linalg.eigvals(np.linalg.solve(G, circuit.equations.capacitance(x))).real
+    if times.min() < -1e-12 * abs(times).max():     # rounding makes zeros of either sign
+        return f"an unstable operating point: it is left with a time constant of {-times.min():.1e} s"
+    return ""
+
+
+def from_point(deck: str, values: dict[str, float], ref: dict) -> str:
+    """The deck with ngspice's search started at these voltages."""
+    title, rest = deck.split("\n", 1)
+    near = [f"{k}={values[our_name(k)]!r}" for k in ref["op"] if k.startswith("v(") and our_name(k) in values]
+    return "\n".join([title, *(f".nodeset {n}" for n in near), rest])
+
+
+def judge(deck: str, points: list[dict[str, float]] = ()) -> dict[str, dict]:
+    ref, out = reference(deck), {}
     for name, command in ENGINES.items():
         began = time.monotonic()
         status, detail, ours = engine(command, deck)
         ratio = None
         if status == "ok":
-            worst = max((gaps(k, *ours[k], ref[k])[0] if k in ours else (np.inf, f"no .{k}")) for k in ref)
-            ratio, detail = worst
+            ratio, detail = apart(ours, ref)
+            if not ratio <= 1 and points:
+                op = {k: float(v[0]) for k, v in ours["op"][1].items()}
+                why = at_rest(deck, op, points)
+                if not why:         # then ngspice has to give the same answers from there
+                    ratio, detail = apart(ours, reference(from_point(deck, op, ref)))
+                    why = "ngspice from the same operating point"
+                    if ratio <= 1:
+                        detail = f"{ANOTHER}, not the one ngspice settles on: " + ", ".join(f"v({n}) = {op[f'v({n})']:.6g}" for n in points[0])
+                        why = ""
+                detail += f" ({why})" if why else ""
             status = "ok" if ratio <= 1 else "wrong"
         out[name] = {"status": status, "detail": detail, "ratio": ratio, "ms": round(1000 * (time.monotonic() - began)),
                      "vectors": sum(len([k for k in v if our_name(k)]) for v in ref.values())}
@@ -339,7 +392,7 @@ def run(chosen: list, cache: pathlib.Path, offline: bool, jobs: int) -> dict[str
                 deck = prepare(Repo(repo, cache, offline).read, target["deck"])
             else:
                 deck = (HERE / "circuits" / target["deck"]).read_text()
-            return key, judge(deck)
+            return key, judge(deck, target.get("points", ()))
         except CorpusError as e:
             return key, {"error": str(e)}
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
@@ -370,7 +423,8 @@ def report(chosen: list, results: dict, worse: list[str], better: list[str]) -> 
     for key, repo, _ in chosen:
         r = results[key]
         cells = [r[n]["status"] for n in ENGINES] if "error" not in r else ["error", "error"]
-        detail = r.get("error") or next((r[n]["detail"] for n in ENGINES if r[n]["status"] != "ok"), "")
+        told = [r[n]["detail"] for n in sorted(ENGINES, key=lambda n: r[n]["status"] == "ok") if r[n]["status"] != "ok" or r[n]["detail"].startswith(ANOTHER)] if "error" not in r else [r["error"]]
+        detail = (told or [""])[0]
         name = f"[{key}](https://github.com/{repo['repo']})" if "repo" in repo else key
         out.append(f"| {name} | {cells[0]} | {cells[1]} | {' '.join(detail.split())[:140].replace('|', chr(92) + '|')} |")
     return "\n".join(out) + "\n"

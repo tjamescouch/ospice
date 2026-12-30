@@ -29,7 +29,7 @@ analog spice netlist parser and modified nodal analysis solver implemented with 
 
 exposes:
 - batch netlist analysis API returning operating-point tables, sweep axes, complex `.ac` vectors, interpolated `.tran` traces, and `.noise` / `.sens` reports
-- refusal diagnostics naming unsupported cards, malformed parameters, or non-convergent nodes [partial: non-convergence names no node]
+- refusal diagnostics naming unsupported cards, malformed parameters, or non-convergent nodes
 
 depends on:
 - [device-models](device-models.md) for nonlinear device currents, charges, and symbolic partial derivatives

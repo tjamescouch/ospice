@@ -111,3 +111,37 @@ def test_compare_reports_every_change():
     worse, better = corpus.compare({"a": r("wrong", "ok"), "b": r("refused", "wrong"), "c": r("ok", "ok"), "d": {"error": "ngspice"}}, was)
     assert [w.split(".")[0] for w in worse] == ["a [python]: ok -> wrong", "b [python]: wrong -> refused", "c [python]: not recorded -> ok", "c [browser]: not recorded -> ok", "d: ngspice"]
     assert [b.split(".")[0] for b in better] == ["a [browser]: wrong -> ok"]
+
+
+LATCH = next(t for t in MANIFEST["own"] if t["id"] == "opamp-latch")
+
+
+def latch(at: float) -> tuple[str, dict[str, float]]:
+    """The latch, and the operating point that the python engine finds from v(inn) = at."""
+    deck = (corpus.HERE / "circuits" / LATCH["deck"]).read_text()
+    op = corpus.ospice.simulate("\n".join(ln for ln in deck.split("\n") if ln[:4] not in (".ac ", ".noi", ".tra")).replace(".op", f".nodeset v(inn)={at}\n.op"))["op"]["values"]
+    return deck, op
+
+
+@pytest.mark.parametrize("at", [-1, 1])
+def test_a_listed_point_that_solves_and_is_stable_is_valid(at):
+    assert corpus.at_rest(*latch(at), LATCH["points"]) == ""
+
+
+def test_other_points_are_not():
+    deck, op = latch(0)                                                                         # where ngspice settles
+    assert "not a listed" in corpus.at_rest(deck, op, LATCH["points"])
+    assert "unstable" in corpus.at_rest(deck, op, [{"out": op["v(out)"]}])                       # listing it is not enough
+    deck, op = latch(-1)
+    assert "are left over" in corpus.at_rest(deck, {**op, "v(c1)": op["v(c1)"] + 1e-6}, LATCH["points"])     # nor is being near it
+    assert "to check" in corpus.at_rest(deck, {k: v for k, v in op.items() if k != "v(c1)"}, LATCH["points"])
+
+
+def test_another_valid_point_is_ok_and_said_to_be_another(monkeypatch):
+    deck, _ = latch(-1)
+    for name, r in corpus.judge(deck, LATCH["points"]).items():
+        assert r["status"] == "ok" and r["detail"].startswith("another valid point"), (name, r)
+    assert all(r["status"] == "wrong" for r in corpus.judge(deck).values())                     # only where the points are listed
+    good = corpus.engine                                                                        # right point, wrong gain
+    monkeypatch.setattr(corpus, "engine", lambda c, d: (lambda s, t, o: (s, t, {**o, "ac": (o["ac"][0], {k: 1.001 * v for k, v in o["ac"][1].items()})}))(*good(c, d)))
+    assert all(r["status"] == "wrong" and "from the same operating point" in r["detail"] for r in corpus.judge(deck, LATCH["points"]).values())

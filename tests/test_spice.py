@@ -196,8 +196,8 @@ R3 n1 0 2k
     sol = p.run("op")
     assert sol.converged
     v_var = np.asarray(sol.value, dtype=np.float64)
-    assert abs(v_var[0] - mna["v(n0)"]) < 1e-9
-    assert abs(v_var[1] - mna["v(n1)"]) < 1e-9
+    assert abs(v_var[0] - mna["v(n0)"]) < 1e-10
+    assert abs(v_var[1] - mna["v(n1)"]) < 1e-10
 
 
 def test_rlc_ac_and_tran_against_exact_theory():

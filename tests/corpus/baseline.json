@@ -232,8 +232,8 @@
   "browser": "ok"
  },
  "own/opamp-latch": {
-  "python": "wrong",
-  "browser": "wrong"
+  "python": "ok",
+  "browser": "ok"
  },
  "own/opamp-macro-schmitt": {
   "python": "ok",
