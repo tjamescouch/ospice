@@ -94,6 +94,7 @@ def test_gaps():
     ref = {"time": np.array([0.0, 1.0]), "v(a)": np.array([0.0, 1.0])}
     x = np.array([0.0, 0.5, 1.0])
     assert corpus.gaps("tran", x, {"v(a)": np.array([0, 0.504, 1])}, ref)[0][0] < 1 < corpus.gaps("tran", x, {"v(a)": np.array([0, 0.506, 1])}, ref)[0][0]
+    assert corpus.gaps("op", None, {"v(a)": np.ones(1)}, {"v(a)": np.ones(1), "i(v1)": np.ones(1)})[0] == (np.inf, ".op: no i(v1)")     # a missing current
     assert corpus.gaps("tran", x, {}, ref)[0][0] == np.inf                                     # a missing node
     assert corpus.gaps("tran", x, {"v(a)": np.array([0, np.nan, 1])}, ref)[0][0] == np.inf
 
@@ -135,6 +136,22 @@ def test_other_points_are_not():
     deck, op = latch(-1)
     assert "are left over" in corpus.at_rest(deck, {**op, "v(c1)": op["v(c1)"] + 1e-6}, LATCH["points"])     # nor is being near it
     assert "to check" in corpus.at_rest(deck, {k: v for k, v in op.items() if k != "v(c1)"}, LATCH["points"])
+
+
+FLIP = "* a bistable pair\nVcc vcc 0 5\nR1 vcc a 1k\nR2 vcc b 1k\nR3 a x 10k\nR4 b y 10k\nQ1 a y 0 QN\nQ2 b x 0 QN\n.model QN NPN(IS=1e-15 BF=100{})\n{}.op\n.end\n"
+RLC = "* a tuned circuit\nV1 v 0 0\nL1 v a 1u\nC1 a 0 1n\nR0 a 0 10k\nG1 a 0 a 0 {}\n.op\n.end\n"
+SLOW = "Rs vcc s 1g\nCs s 0 1m\n"             # 1e6 s
+
+
+@pytest.mark.parametrize("deck,grow", [
+    *[(FLIP.format(model, more), 1) for model in ("", " CJE=1p CJC=1p TF=1n") for more in ("", SLOW)],
+    *[(FLIP.format(model, more + ".nodeset v(a)=.1 v(b)=4.5\n"), 0) for model in ("", " CJE=1p CJC=1p TF=1n") for more in ("", SLOW)],
+    (RLC.format("1m"), 0), (RLC.format("-1m"), 2)])
+def test_stability_at_any_speed(deck, grow):
+    """With no capacitance at all, and beside a node so slow that the fast modes are lost in its rounding."""
+    op = corpus.ospice.simulate(deck)["op"]["values"]
+    why = corpus.at_rest(deck, op, [{"a": op["v(a)"]}])
+    assert why == (f"an unstable operating point: {grow} of its modes grow" if grow else "")
 
 
 def test_another_valid_point_is_ok_and_said_to_be_another(monkeypatch):

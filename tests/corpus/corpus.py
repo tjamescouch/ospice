@@ -27,7 +27,6 @@ import urllib.parse
 import urllib.request
 
 import numpy as np
-import scipy.linalg
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -38,6 +37,7 @@ import ospice
 
 ENGINES = {"python": [sys.executable, str(HERE / "run_python.py")], "browser": ["node", str(ROOT / "tests" / "run_deck.mjs")]}
 REL, FLOOR, TRAN_REL = 1e-6, 1e-9, 5e-3         # test_ngspice.py's limits
+STRAY = 1e-15    # farads from every node to ground, to judge an operating point's stability with
 SECONDS = 120     # ends a hang; a slow machine needs twice the time of a fast one for the same steps
 ANALYSES = ("op", "dc", "ac", "tran", "noise")
 # ok        every node voltage and source current is within the limits, if need be from another operating point: at_rest
@@ -250,8 +250,6 @@ def gaps(kind: str, x, traces: dict, ref: dict) -> list[tuple[float, str]]:
     for name, theirs in pairs:
         r = ref[theirs]
         if name not in traces:
-            if name.startswith("i("):       # a current that ospice does not report
-                continue
             return [(np.inf, f".{kind}: no {name}")]
         v = np.asarray(traces[name])
         if kind == "tran":
@@ -321,11 +319,38 @@ def apart(ours: dict, ref: dict) -> tuple[float, str]:
     return max((gaps(k, *ours[k], ref[k])[0] if k in ours else (np.inf, f"no .{k}")) for k in ref)
 
 
+def growing(G: np.ndarray, C: np.ndarray) -> int | None:
+    """How many solutions of C x' = -G x grow: the zeros of det(G + s C) with a positive real part. None if that cannot be told.
+
+    Along s = jw each zero on the left turns the determinant by +90 degrees and each on the right by -90, whatever their
+    sizes, where eigenvalues of G^-1 C lose a fast mode in the rounding of a slow one.
+    """
+    w, turned = [0.0, *np.logspace(-12, 21, 34)], 0.0
+    det = lambda w: np.linalg.slogdet(G + 1j * w * C)
+    marks = [(a, det(a)) for a in w]
+    top = marks[-1][1][1] - marks[-2][1][1]
+    degree = round(top / np.log(10.0))
+    if not abs(top / np.log(10.0) - degree) < 1e-3:
+        return None
+    todo = list(zip(marks, marks[1:]))[::-1]
+    while todo:
+        (a, da), (b, db) = todo.pop()
+        turn = float(np.angle(db[0] / da[0]))
+        if abs(turn) < 0.3 and b <= 1.3 * a or b <= 1e-12:
+            turned += turn
+        elif b <= a * (1 + 1e-9):                   # a zero on the axis itself
+            return None
+        else:
+            mid = np.sqrt(a * b)
+            m = (mid, det(mid))
+            todo += [(m, (b, db)), ((a, da), m)]
+    return round((degree - turned / (np.pi / 2)) / 2)
+
+
 def at_rest(deck: str, values: dict[str, float], points: list[dict[str, float]]) -> str:
     """Why the circuit cannot rest at these voltages and currents, or "" if it can.
 
-    It has to be a point that the deck's entry lists, solve the equations as closely as Newton's method has to, and be
-    stable: x' = -C^-1 G x must die out, so the eigenvalues of G^-1 C, its time constants, are not negative.
+    It has to be a point that the deck's entry lists, solve the equations as closely as Newton's method has to, and be stable.
     """
     if not any(all(abs(values.get(f"v({n})", np.inf) - v) <= 1e-5 * abs(v) + FLOOR for n, v in p.items()) for p in points):
         return "not a listed operating point"
@@ -339,10 +364,11 @@ def at_rest(deck: str, values: dict[str, float], points: list[dict[str, float]])
     kcl, step = float(abs(f).max()), float(abs(np.linalg.solve(G, f)).max())
     if not equations.settled(kcl, step):
         return f"not an operating point: {kcl:.1e} A are left over"
-    times = scipy.linalg.eigvals(np.linalg.solve(G, circuit.equations.capacitance(x))).real
-    if times.min() < -1e-12 * abs(times).max():     # rounding makes zeros of either sign
-        return f"an unstable operating point: it is left with a time constant of {-times.min():.1e} s"
-    return ""
+    C = circuit.equations.capacitance(x)
+    nodes = np.arange(circuit.n_nodes)
+    C[nodes, nodes] += STRAY                        # else a loop without a capacitor has no direction to leave in
+    away = growing(G, C)
+    return "" if away == 0 else "its stability cannot be told" if away is None else f"an unstable operating point: {away} of its modes grow"
 
 
 def from_point(deck: str, values: dict[str, float], ref: dict) -> str:
