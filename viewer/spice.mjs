@@ -16,6 +16,7 @@ const PREDICTED_ITERATIONS = 20; // a .tran step that starts from a prediction a
 const TRAN_RELTOL = 1e-5, INTERP_RELTOL = 1e-3, Q_FLOOR = 1e-18;
 const TEMP_K = 300.15; // SPICE's default 27 C, for junctions and noise alike
 const DRIFT = 1e-5; // worst allowed nodal KCL imbalance, in amperes
+const STALE = 3; // Newton steps in a row that are no smaller than one before them: the rest is rounding
 const NO_BREAKDOWN = [100, 0, 0]; // bv, ibv, hasBv for diode_i_z
 const GMIN_DEFAULT = 1e-12;
 const SUFFIX = {
@@ -1041,6 +1042,7 @@ export function circuit(deck, gmin = deck.gmin ?? GMIN_DEFAULT, {only = null} = 
   }
 
   function solveHeld(xInit, t, dcOverrides, tranCtx, held, maxIter) {
+    let least, stale;                                     // the smallest Newton step yet, and how many since were no smaller
     const largest = v => { let m = 0; for (let i = 0; i < dim; i++) m = Math.max(m, Math.abs(v[i])); return m; };
     let why = '', at = -1;                                // at: the unknown where it went wrong
     const newton = (x, iters, overrides) => {
@@ -1055,6 +1057,8 @@ export function circuit(deck, gmin = deck.gmin ?? GMIN_DEFAULT, {only = null} = 
         if (lu.singular >= 0 || !(step < 1e20)) { why = 'singular matrix'; at = lu.singular >= 0 ? lu.singular : most(dx); return {x, state, kclErr: Infinity, it, ok: false}; }
         // A small residual alone is not enough: 1e-11 A into 100 kohm is still 1 uV.
         if ((kclErr < 1e-11 && step < 1e-10) || (kclErr < 1e-9 && step < 1e-12)) return {x, state, kclErr, it, ok: true};
+        if (it === 1 || step < least) [least, stale] = [step, 0]; else stale++;
+        if (stale === STALE && kclErr < DRIFT && step < 1e-9 * Math.max(1, largest(x))) return {x, state, kclErr, it, ok: true};       // as at the end: more steps would only move the rounding about
         x = limitStep(x, dx);
       }
       why = `max residual = ${kclErr.toExponential(2)} A`; at = most(kclErr >= DRIFT ? f : dx);

@@ -35,6 +35,7 @@ from models import BOLTZMANN_K, EPS_OX, Q_ELEM
 jax.config.update("jax_cpu_enable_async_dispatch", False)
 HERE = pathlib.Path(__file__).resolve().parent.parent
 DRIFT = 1e-5        # worst allowed nodal KCL imbalance (amperes)
+STALE = 3           # Newton steps in a row that are no smaller than one before them: the rest is rounding
 TEMP_K = 300.15      # SPICE's default 27 C, for junctions and noise alike
 VT_NOM = BOLTZMANN_K * TEMP_K / Q_ELEM
 # Functions of the same arguments that are always wanted together, compiled as one so they share work.
@@ -1200,6 +1201,9 @@ class MNACircuit:
                     return x, state, np.inf, it, False
                 step = float(abs(dx).max())
                 if equations.settled(kcl_err, step):
+                    return x, state, kcl_err, it, True
+                least, stale = (step, 0) if it == 1 or step < least else (least, stale + 1)
+                if stale == STALE and kcl_err < DRIFT and step < 1e-9 * max(1.0, float(np.max(np.abs(x)))):       # as at the end: more steps would only move the rounding about
                     return x, state, kcl_err, it, True
                 x = eq.limit(x, dx, _pnjlim)
             why, worst = f"max residual = {kcl_err:.3e} A (limit {DRIFT:.1e} A)", f if kcl_err >= DRIFT else dx
