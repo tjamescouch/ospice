@@ -1198,10 +1198,10 @@ class MNACircuit:
 
     def _solve(self, x_init: np.ndarray | None, t: float | None, dc_overrides: dict[str, float] | None, tran_ctx: dict[str, Any] | None,
                held: dict[str, float] | None, max_iter: int) -> tuple[np.ndarray, equations.State | None, float, int]:
-        eq, why = self.equations, ""
+        eq, why, worst = self.equations, "", None       # worst: a size for each unknown, the largest where it went wrong
 
         def newton(x: np.ndarray, iters: int, **src: Any) -> tuple[np.ndarray, equations.State | None, float, int, bool]:
-            nonlocal why
+            nonlocal why, worst
             state, kcl_err, size, drive = None, 0.0, np.inf, eq.drive(**src)
             for it in range(1, iters + 1):
                 try:
@@ -1210,8 +1210,11 @@ class MNACircuit:
                     if kcl_err < 1e-15 and self.linear:      # else a node that only GMIN holds could still be off
                         return x, state, kcl_err, it, True
                     dx = np.linalg.solve(J, -f)
-                except (np.linalg.LinAlgError, ArithmeticError) as e:
-                    why = str(e)
+                except np.linalg.LinAlgError:
+                    why, worst = "singular matrix", np.linalg.svd(J)[2][-1]      # what the equations leave open
+                    return x, state, np.inf, it, False
+                except ArithmeticError as e:
+                    why, worst = str(e), None
                     return x, state, np.inf, it, False
                 if equations.settled(kcl_err, float(abs(dx).max())):
                     return x, state, kcl_err, it, True
@@ -1220,6 +1223,7 @@ class MNACircuit:
                 if stale >= STALE and kcl_err < DRIFT and size < 1e-9:       # as at the end: more steps would only move the rounding about
                     return x, state, kcl_err, it, True
                 x = eq.limit(x, dx, _pnjlim)
+            why, worst = f"max residual = {kcl_err:.3e} A (limit {DRIFT:.1e} A)", f if kcl_err >= DRIFT else dx / np.maximum(1.0, abs(x))
             # Rounding can hold a circuit with large currents above those limits: then the steps have to be of its size.
             return x, state, kcl_err, iters, kcl_err < DRIFT and size < 1e-9
 
@@ -1253,7 +1257,8 @@ class MNACircuit:
         if not ok:
             if self.linear:                              # its Jacobian is the same everywhere
                 self.refuse_singular(np.ones(self.dim), t, tran_ctx, held)
-            raise Drift(f"KCL failed to converge: {why or f'max residual = {kcl_err:.3e} A (limit {DRIFT:.1e} A)'}")
+            named = [f"v({n})" for n in self.node_idx] + [f"i({el.name})" for el in self.branch_elems]
+            raise Drift(f"KCL failed to converge{'' if worst is None else f' at {named[int(np.argmax(np.abs(worst)))]}'}: {why}")
         return x, state, kcl_err, it
 
     def pack_point(self, x: np.ndarray) -> dict[str, float]:
@@ -1281,11 +1286,12 @@ class MNACircuit:
         freqs = freq_grid(sweep_kind, pts, fstart, fstop)
 
         C_ac, b_ac = self._build_ac_reactive(x_op)
-        traces: dict[str, np.ndarray] = {f"v({n})": np.zeros(len(freqs), dtype=np.complex128) for n in self.nodes}
+        at = {f"v({n})": self.node_idx[n] for n in self.nodes} | {f"i({el.name})": self.branch_idx[el.name] for el in self.branch_elems}
+        traces = {k: np.zeros(len(freqs), dtype=np.complex128) for k in at}
         for k, f_hz in enumerate(freqs):
             sol = np.linalg.solve(J_dc.astype(np.complex128) + 1j * (2.0 * math.pi * float(f_hz)) * C_ac, b_ac)
-            for n in self.nodes:
-                traces[f"v({n})"][k] = sol[self.node_idx[n]]
+            for name, i in at.items():
+                traces[name][k] = sol[i]
         return dict(kind="ac", freq=freqs, traces=traces, op=self.pack_point(x_op), worst_kcl=kcl_op)
 
     def run_noise(self, out_node: str, vin_name: str, sweep_kind: str, pts: int, fstart: float, fstop: float) -> dict[str, Any]:
@@ -1299,7 +1305,8 @@ class MNACircuit:
         e_out = np.zeros(self.dim, dtype=np.complex128)
         e_out[out_i] = 1.0
 
-        # Each source as (from, to, white, a, b): current noise white + a / f^b, in A^2/Hz, at the operating point
+        # Each source as (from, to, white, a, b): current noise white + a / f^b, in A^2/Hz, at the operating point.
+        # GMIN's current counts as any other does, as in ngspice: a part that is off has nothing else.
         fns = self.fns
         noise_sources: list[tuple[int, int, float, float, float]] = []
         at = lambda n: self.node_idx.get(n, -1)
@@ -1311,21 +1318,21 @@ class MNACircuit:
                 si = 4.0 * BOLTZMANN_K * self._temp(el) / r
                 noise_sources.append((at(el.nodes[0]), at(el.nodes[1]), si, 0.0, 1.0))
             elif el.kind == "D":
-                vd = self.v_node(x_op, el.nodes[0]) - self.v_node(x_op, el.nodes[1])
-                id_dc = abs(self._diode_at(el, x_op)[0] - self.gmin * vd)
+                id_dc = abs(self._diode_at(el, x_op)[0])
                 noise_sources.append((at(el.nodes[0]), at(el.nodes[1]), 2.0 * Q_ELEM * id_dc, *self._flicker(el, id_dc)))
             elif el.kind == "M":
                 nd, _, ns, _ = el.nodes
                 noise_sources.append((at(nd), at(ns), *self._mos_noise(el, x_op)))
             elif el.kind == "J":
                 nd, ng, ns = el.nodes
-                pol, (vto, beta, lam), _ = self._jfet(el)
+                pol, (vto, beta, lam), (i_s, ut, *_) = self._jfet(el)
                 a = (pol * (self.v_node(x_op, ng) - self.v_node(x_op, ns)), pol * (self.v_node(x_op, nd) - self.v_node(x_op, ns)), vto, beta, lam, 0.0)
-                noise_sources.append((at(nd), at(ns), (8.0 / 3.0) * BOLTZMANN_K * self._temp(el) * abs(fns["jfet_gm"](*a)), *self._flicker(el, fns["jfet_ids"](*a))))
+                drain = fns["jfet_ids"](*a) - fns["diode_i_z"](a[0] - a[1], i_s, ut, *equations.NO_BREAKDOWN, self.gmin)      # the gate's junction included
+                noise_sources.append((at(nd), at(ns), (8.0 / 3.0) * BOLTZMANN_K * self._temp(el) * abs(fns["jfet_gm"](*a)), *self._flicker(el, drain)))
             elif el.kind == "Q":
                 nc, nb, ne = el.nodes[:3]
                 pol, currents, *_ = self._bjt(el)
-                ic_dc, ib_dc = map(abs, fns["bjt_currents"](*self._bjt_bias(el, x_op, pol), *currents, 0.0)[:2])
+                ic_dc, ib_dc = map(abs, fns["bjt_currents"](*self._bjt_bias(el, x_op, pol), *currents, self.gmin)[:2])
                 noise_sources.append((at(nc), at(ne), 2.0 * Q_ELEM * ic_dc, 0.0, 1.0))
                 noise_sources.append((at(nb), at(ne), 2.0 * Q_ELEM * ib_dc, *self._flicker(el, ib_dc)))
 

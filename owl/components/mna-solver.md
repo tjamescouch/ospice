@@ -22,7 +22,7 @@ analog spice netlist parser and modified nodal analysis solver implemented with 
 - sweep 1d and 2d `.dc` transfer curves across independent sources, resistors, and `temp`
 - take a resistor's value as written, negative ones too, with a size below `1e-15` ohm read as `1e-15` of the same sign, and refuse `.noise` by name for a circuit with a negative resistor, whose noise `ngspice` takes off that of the others
 - refuse a circuit whose equations have no single solution with a message that says so, by one rule in both engines: they are singular if errors of `4 * 2^-52` in each stamped value could make them so, that is, if the sum of `abs(g * d log(det) / dg)` over all values `g` but a source's whole-number gains, worked out with `400` bits or `120` digits, reaches `2^50`, in a part of the circuit that is not at zero [partial: looked at in the operating point, every `.dc` point and the first step of `.tran uic`, not at later `.tran` steps or `.ac` frequencies; an estimate in double precision clears most circuits first, and lets about `1` in `100` singular ones by where resistors span `12` decades, `1` in `400` at `6`, whose answer is then still printed]
-- leave a loop of only voltage sources and inductors to the solver: the voltages are single-valued there, only the current around the loop is not
+- refuse a loop of only voltage sources and inductors at an operating point, naming a current in it: the current around the loop has no single value there, though it has one in `.tran uic`
 - show the output noise in the workbench without an input-referred one where a deck has no `V`, `E`, `L` or `H` part
 - refuse `.sens v(0)` and `.noise v(0)` by name
 - run at the temperature of `.temp` where a deck has both that and `.options temp`, in either order, as `ngspice` does
@@ -38,7 +38,7 @@ analog spice netlist parser and modified nodal analysis solver implemented with 
 
 exposes:
 - batch netlist analysis API returning operating-point tables, sweep axes, complex `.ac` vectors, interpolated `.tran` traces, and `.noise` / `.sens` reports
-- refusal diagnostics naming unsupported cards, malformed parameters, or non-convergent nodes [partial: non-convergence names no node]
+- refusal diagnostics naming unsupported cards, malformed parameters, or non-convergent nodes
 
 depends on:
 - [device-models](device-models.md) for nonlinear device currents, charges, and symbolic partial derivatives

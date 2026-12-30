@@ -74,6 +74,8 @@ def test_a_source_against_its_formula_in_ngspice(what):
     spelled = f"* {what}\n{SPELLED[what]}\n{rest}\n.end\n"
     ref = corpus.oracle(spelled, 32)
     corpus.settled(spelled, corpus.oracle(spelled, 8), ref)
+    for at in ref.values():          # the source is a B1 there
+        at.update({"i(v1)": at.pop("i(b1)")} if "i(b1)" in at else {})
     for command in corpus.ENGINES.values():
         status, detail, ours = corpus.engine(command, f"* {what}\n{card}\n{rest}\n.end\n")
         assert status == "ok", detail
@@ -202,10 +204,14 @@ def test_the_workbench_shows_the_current_of_a_negative_resistor():
     assert abs(devices["r2"]["i"] + .5e-3) < 1e-12 and abs(devices["r2"]["v"] - 1.5) < 1e-9 and abs(devices["r2"]["p"] + .75e-3) < 1e-12
 
 
-def test_a_coil_across_a_source_leaves_the_voltages_alone():
-    """Only the current around the loop has no single value at DC; the workbench has always shown the rest."""
-    volts = workbench("* loop\nV1 a 0 SIN(0 1 1k)\nL1 a 0 1m\nV2 c 0 5\nR2 c b 1k\nR3 b 0 1k\n.tran 10u 1m\n.end\n", "[r.op.values['v(b)'], ...r.tran.traces['v(b)']]")
-    assert max(abs(v - 2.5) for v in volts) < 1e-9
+def test_a_coil_across_a_source_needs_uic():
+    """The current around the loop has no single value at DC, so no operating point is made up. It has one from a start at zero."""
+    deck = "* loop\nV1 a 0 SIN(0 1 1k)\nL1 a 0 1m\nR1 a 0 1k\nV2 c 0 5\nR2 c b 1k\nR3 b 0 1k\n.tran 10u 1m%s\n.end\n"
+    for name, command in corpus.ENGINES.items():
+        status, detail, _ = corpus.engine(command, deck % "")
+        assert status == "unsolved" and re.search(r"at i\((l1|v1)\):", detail), (name, detail)
+        status, detail, ours = corpus.engine(command, deck % " uic")
+        assert status == "ok" and max(abs(ours["tran"][1]["v(b)"][1:] - 2.5)) < 1e-9, (name, detail)
 
 
 def test_a_refusal_gives_the_line():
@@ -246,3 +252,15 @@ def test_every_model_parameter_of_ngspice_has_a_place(device, kind):
     assert len(names) >= 5
     polarity = {"d", "npn", "pnp", "nmos", "pmos", "njf", "pjf", "sw", "csw"} - ({"d"} if kind == "q" else set())
     assert [n for n in names if n.lower() not in polarity | set(models.READ[kind]) | set(models.REFUSED[kind]) | set(models.ALIASES[kind]) | set(models.NOTES[kind])] == []
+
+
+@pytest.mark.parametrize("circuit,names", [
+    ("V1 a 0 1\nV2 a 0 2\nR1 a 0 1k", {"i(v1)", "i(v2)"}),                    # two sources fight: no current settles it
+    ("V1 a 0 1\nV2 a 0 1\nR1 a 0 1k", {"i(v1)", "i(v2)"}),                    # they agree, but share the current in no particular way
+    ("V1 a 0 1\nR1 a 0 1k\nL1 a c 1m\nL2 c a 1m\nR2 c 0 1k", {"i(l1)", "i(l2)"}),
+    ("V1 a 0 1\nR1 a b 1k\nB1 b 0 I=v(b)>0.5?1m:-1m", {"v(b)"}),               # its current jumps past the answer
+])
+def test_a_circuit_without_an_answer_names_the_place(circuit, names):
+    for engine, command in corpus.ENGINES.items():
+        status, detail, _ = corpus.engine(command, f"* stuck\n{circuit}\n.op\n.end\n")
+        assert status == "unsolved" and any(f"at {n}:" in detail for n in names), (engine, status, detail)

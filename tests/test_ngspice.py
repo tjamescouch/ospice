@@ -86,3 +86,20 @@ def test_fuzz_deck_agrees_with_ngspice(i, engine):
     got = worst(engine(case.text), ng)
     bad = [d for r, d in got if not r <= 1.0]
     assert not bad, f"deck {i} ({case.family}, .{case.analysis}):\n  " + "\n  ".join(bad[:6]) + "\n\n" + case.text
+
+
+@pytest.mark.parametrize("engine", [python_engine, browser_engine], ids=["python", "browser"])
+@pytest.mark.parametrize("part", [
+    "Q1 out b 0 N\n.model N NPN(IS=1e-15 BF=200 VAF=100 KF=1e-16)",
+    "Q1 0 v out P\n.model P PNP(IS=1e-15 BF=80 VAF=60)",
+    "Q1 out b 0 N\n.model N NPN(IS=1e-15 BF=200 RB=100 RC=10 RE=1)",
+    "D1 0 out D\n.model D D(IS=1e-15 KF=1e-16)",
+    "J1 out b 0 J\n.model J NJF(VTO=-0.1 BETA=1m KF=1e-16)",
+    "M1 out b 0 0 M W=10u L=1u\n.model M NMOS(VTO=1 KP=100u KF=1e-26)",
+], ids=["npn", "pnp", "npn-resistances", "diode", "jfet", "mos"])
+def test_the_noise_of_a_part_that_is_off(part, engine):
+    """All that it conducts is GMIN's current, which ngspice counts too. A much larger load would
+    show that its .ac leaves out the GMIN between collector and substrate that its .op has."""
+    deck = f"* off\nVB b1 0 -0.5 AC 1\nVCC v 0 12\nRC v out 100k\nRB b1 b 1meg\n{part}\n.op\n.noise v(out) VB dec 5 1 100\n.end\n"
+    got = [g for g in worst(engine(deck), ngspice_oracle.run(deck, vt=ospice.VT_NOM, gmin=ospice.GMIN_DEFAULT)) if "onoise" in g[1] or ".op" in g[1]]
+    assert got[0][0] <= 1.0, got[:3]

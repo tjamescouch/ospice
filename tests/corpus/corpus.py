@@ -3,6 +3,7 @@
     python tests/corpus/corpus.py [--filter x] [--offline] [--update-baseline] [--report-md f] [--report-json f]
 
 manifest.json names the decks and the commit each comes from; baseline.json records how each fares.
+A circuit with several operating points lists those it may rest at as "points", some node voltages each; see at_rest.
 Where rounding decides how a deck fails, its entry reads "unsolved|wrong"; add the second word by hand.
 A downloaded deck is untrusted. ngspice runs commands, shell commands among them, from a .control block, a line
 that starts with *# and a file that starts with *ng_script, so none of these reaches it: only the analyses a
@@ -30,18 +31,22 @@ import numpy as np
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path[:0] = [str(ROOT / "src"), str(ROOT), str(HERE.parent)]
+import equations
 import ngspice_oracle
 import ospice
 
 ENGINES = {"python": [sys.executable, str(HERE / "run_python.py")], "browser": ["node", str(ROOT / "tests" / "run_deck.mjs")]}
 REL, FLOOR, TRAN_REL = 1e-6, 1e-9, 5e-3         # test_ngspice.py's limits
+STRAY = 1e-15    # farads from every node to ground, to judge an operating point's stability with
+LAG = 1e-15      # seconds that a voltage source takes to follow what sets it, for the same
 SECONDS = 120     # ends a hang; a slow machine needs twice the time of a fast one for the same steps
 ANALYSES = ("op", "dc", "ac", "tran", "noise")
-# ok        every node voltage and source current is within the limits
+# ok        every node voltage and source current is within the limits, if need be from another operating point: at_rest
 # wrong     the engine answered, and the answer is not ngspice's
 # refused   it said that it cannot read the deck
 # unsolved  it read the deck and found no solution
 # crash     any other error            timeout   no answer in SECONDS
+ANOTHER = "another valid point"
 STATUSES = ("ok", "wrong", "refused", "unsolved", "crash", "timeout")
 
 
@@ -218,18 +223,28 @@ def oracle(deck: str, refine: int) -> dict[str, dict[str, np.ndarray]]:
         raise CorpusError(f"ngspice gave no usable {sorted(want - set(plots)) or 'numbers'}: {' '.join(log.split())[-600:]}")
     if not any(our_name(k) for kind in want - {"noise"} for k in plots[kind]) and want != {"noise"}:
         raise CorpusError("it has no node to compare")
-    return {k: plots[k] for k in want}
+    # ngspice makes a B source be1 of an E1 with an expression. Its current is dropped, unless the deck has a be1 itself.
+    own = {m.lower() for m in re.findall(r"^\s*(b[eg]\S*)", deck, flags=re.M | re.I)}
+    made = lambda name: (m := re.fullmatch(r"i\((?:b\.(?:.+\.)?)?(b[eg][^.]*)\)", name)) and m[1] not in own
+    return {k: {n: v for n, v in plots[k].items() if not made(n)} for k in want}
 
 
 # ---- Comparing
 
 def our_name(vector: str) -> str | None:
-    """ngspice's v(x1.x2.n) is v(1_2_n) here. None for what ospice has no word for, such as the node e1_int1 that ngspice puts inside VALUE=."""
-    m = re.fullmatch(r"([vi])\((.+)\)", vector)
-    if not m or "#" in m[2] or re.search(r"(^|\.)[eg]\w*_int\d+$", m[2]) or m[2].endswith("-sweep") or (m[1] == "i" and "." in m[2]):
+    """ngspice's v(x1.x2.n) is v(1_2_n) here, and its i(v.x1.x2.v3) is i(v1_2_3). None for what ospice has no word for: the
+    node e1_int1 that ngspice puts inside VALUE=, and i(@r1[i]), a part's current that .save asks for."""
+    m = re.fullmatch(r"([vi])\((?:a\$poly\$)?(.+)\)", vector)       # i(a$poly$e1) is the current of a POLY source e1
+    if not m or re.search("[#@]", m[2]) or re.search(r"(^|\.)[eg]\w*_int\d+$", m[2]) or m[2].endswith("-sweep"):
         return None
     *inside, last = m[2].split(".")
-    return f"{m[1]}({''.join(f'{x[1:]}_' for x in inside)}{last})" if all(x.startswith("x") for x in inside) else None
+    lead = ""
+    if m[1] == "i" and inside:
+        lead, inside = inside[0], inside[1:]
+        if not last.startswith(lead):
+            return None
+        last = last[len(lead):]
+    return f"{m[1]}({lead}{''.join(f'{x[1:]}_' for x in inside)}{last})" if all(x.startswith("x") for x in inside) else None
 
 
 def gaps(kind: str, x, traces: dict, ref: dict) -> list[tuple[float, str]]:
@@ -246,8 +261,6 @@ def gaps(kind: str, x, traces: dict, ref: dict) -> list[tuple[float, str]]:
     for name, theirs in pairs:
         r = ref[theirs]
         if name not in traces:
-            if name.startswith("i("):       # a current that ospice does not report
-                continue
             return [(np.inf, f".{kind}: no {name}")]
         v = np.asarray(traces[name])
         if kind == "tran":
@@ -305,18 +318,107 @@ def engine(command: list[str], deck: str) -> tuple[str, str, dict]:
     return ("refused" if re.search(r"Cannot parse|Unsupported|Unknown|expects|needs", line) else "crash"), line, {}
 
 
-def judge(deck: str) -> dict[str, dict]:
+def reference(deck: str) -> dict[str, dict[str, np.ndarray]]:
     ref = oracle(deck, 32)
     if re.search(r"^\.tran\b", deck, flags=re.I | re.M):
         settled(deck, oracle(deck, 8), ref)
-    out = {}
+    return ref
+
+
+def apart(ours: dict, ref: dict) -> tuple[float, str]:
+    """The worst gap of all analyses."""
+    return max((gaps(k, *ours[k], ref[k])[0] if k in ours else (np.inf, f"no .{k}")) for k in ref)
+
+
+def growing(G: np.ndarray, C: np.ndarray) -> int | None:
+    """How many solutions of C x' = -G x grow: the zeros of det(G + s C) with a positive real part. None if that cannot be told.
+
+    Along s = jw each zero on the left turns the determinant by +90 degrees and each on the right by -90, whatever their
+    sizes, where eigenvalues of G^-1 C lose a fast mode in the rounding of a slow one. The determinant's relative slope is
+    the sum of 1 / (jw - zero), so a step that is short beside its inverse at both ends has no zero next to it to miss.
+    """
+    w, turned = [0.0, *np.logspace(-12, 24, 37)], 0.0
+
+    def look(w):
+        M = G + 1j * w * C
+        return w, np.linalg.slogdet(M), abs(np.trace(np.linalg.solve(M, C)))
+
+    try:
+        marks = [look(a) for a in w]
+        top = marks[-1][1][1] - marks[-2][1][1]
+        degree = round(top / np.log(10.0))
+        if not abs(top / np.log(10.0) - degree) < 1e-3:
+            return None
+        todo = list(zip(marks, marks[1:]))[::-1]
+        while todo:
+            m, n = todo.pop()
+            (a, da, sa), (b, db, sb) = m, n
+            if max(sa, sb) * (b - a) < 0.5 or b <= 1e-12:
+                turned += float(np.angle(db[0] / da[0]))
+            elif b <= a * (1 + 1e-12):              # a zero on the axis itself
+                return None
+            else:
+                mid = look(np.sqrt(a * b))
+                todo += [(mid, n), (m, mid)]
+    except np.linalg.LinAlgError:
+        return None
+    return round((degree - turned / (np.pi / 2)) / 2)
+
+
+def at_rest(deck: str, values: dict[str, float], points: list[dict[str, float]]) -> str:
+    """Why the circuit cannot rest at these voltages and currents, or "" if it can.
+
+    It has to be a point that the deck's entry lists, solve the equations as closely as Newton's method has to, and be stable.
+    """
+    if not any(all(abs(values.get(f"v({n})", np.inf) - v) <= 1e-5 * abs(v) + FLOOR for n, v in p.items()) for p in points):
+        return "not a listed operating point"
+    circuit = ospice.MNACircuit(ospice.parse_deck(deck))
+    names = [f"v({n})" for n in circuit.node_idx] + [f"i({el.name})" for el in circuit.branch_elems]
+    if missing := [n for n in names if n not in values]:
+        return f"no {missing[0]} to check the operating point with"
+    circuit.solve_nr()                              # puts the switches where they rest
+    x = np.array([values[n] for n in names])
+    f, G, _ = circuit.eval_residual_and_jacobian(x)
+    kcl, step = float(abs(f).max()), float(abs(np.linalg.solve(G, f)).max())
+    if not equations.settled(kcl, step):
+        return f"not an operating point: {kcl:.1e} A are left over"
+    C = circuit.equations.capacitance(x)
+    nodes = np.arange(circuit.n_nodes)
+    C[nodes, nodes] += STRAY                        # else a loop without a capacitor has no direction to leave in
+    for el in circuit.branch_elems:                 # nor one through ideal sources alone: each follows its value a little late
+        if el.kind != "L":
+            for n, sign in zip(el.nodes[:2], (1.0, -1.0)):
+                if n != "0":
+                    C[circuit.branch_idx[el.name], circuit.node_idx[n]] += sign * LAG
+    away = growing(G, C)
+    return "" if away == 0 else "its stability cannot be told" if away is None else f"an unstable operating point: {away} of its modes grow"
+
+
+def from_point(deck: str, values: dict[str, float], ref: dict) -> str:
+    """The deck with ngspice's search started at these voltages."""
+    title, rest = deck.split("\n", 1)
+    near = [f"{k}={values[our_name(k)]!r}" for k in ref["op"] if k.startswith("v(") and our_name(k) in values]
+    return "\n".join([title, *(f".nodeset {n}" for n in near), rest])
+
+
+def judge(deck: str, points: list[dict[str, float]] = ()) -> dict[str, dict]:
+    ref, out = reference(deck), {}
     for name, command in ENGINES.items():
         began = time.monotonic()
         status, detail, ours = engine(command, deck)
         ratio = None
         if status == "ok":
-            worst = max((gaps(k, *ours[k], ref[k])[0] if k in ours else (np.inf, f"no .{k}")) for k in ref)
-            ratio, detail = worst
+            ratio, detail = apart(ours, ref)
+            if not ratio <= 1 and points:
+                op = {k: float(v[0]) for k, v in ours["op"][1].items()}
+                why = at_rest(deck, op, points)
+                if not why:         # then ngspice has to give the same answers from there
+                    ratio, detail = apart(ours, reference(from_point(deck, op, ref)))
+                    why = "ngspice from the same operating point"
+                    if ratio <= 1:
+                        detail = f"{ANOTHER}, not the one ngspice settles on: " + ", ".join(f"v({n}) = {op[f'v({n})']:.6g}" for n in points[0])
+                        why = ""
+                detail += f" ({why})" if why else ""
             status = "ok" if ratio <= 1 else "wrong"
         out[name] = {"status": status, "detail": detail, "ratio": ratio, "ms": round(1000 * (time.monotonic() - began)),
                      "vectors": sum(len([k for k in v if our_name(k)]) for v in ref.values())}
@@ -339,7 +441,7 @@ def run(chosen: list, cache: pathlib.Path, offline: bool, jobs: int) -> dict[str
                 deck = prepare(Repo(repo, cache, offline).read, target["deck"])
             else:
                 deck = (HERE / "circuits" / target["deck"]).read_text()
-            return key, judge(deck)
+            return key, judge(deck, target.get("points", ()))
         except CorpusError as e:
             return key, {"error": str(e)}
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
@@ -370,7 +472,8 @@ def report(chosen: list, results: dict, worse: list[str], better: list[str]) -> 
     for key, repo, _ in chosen:
         r = results[key]
         cells = [r[n]["status"] for n in ENGINES] if "error" not in r else ["error", "error"]
-        detail = r.get("error") or next((r[n]["detail"] for n in ENGINES if r[n]["status"] != "ok"), "")
+        told = [r[n]["detail"] for n in sorted(ENGINES, key=lambda n: r[n]["status"] == "ok") if r[n]["status"] != "ok" or r[n]["detail"].startswith(ANOTHER)] if "error" not in r else [r["error"]]
+        detail = (told or [""])[0]
         name = f"[{key}](https://github.com/{repo['repo']})" if "repo" in repo else key
         out.append(f"| {name} | {cells[0]} | {cells[1]} | {' '.join(detail.split())[:140].replace('|', chr(92) + '|')} |")
     return "\n".join(out) + "\n"

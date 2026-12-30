@@ -601,7 +601,17 @@
   {
    "id": "opamp-latch",
    "deck": "opamp_latch.cir",
-   "about": "The inverting op-amp with its inputs swapped: positive feedback, so more than one operating point, and the engines may settle on different ones"
+   "about": "The inverting op-amp with its inputs swapped: positive feedback, so three operating points, the middle one unstable, and the engines may settle on different ones",
+   "points": [
+    {
+     "inn": -0.8333332,
+     "out": -9.1666665
+    },
+    {
+     "inn": 1.07617,
+     "out": 11.928215
+    }
+   ]
   },
   {
    "id": "opamp-macro-schmitt",

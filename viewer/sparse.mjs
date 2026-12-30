@@ -39,6 +39,7 @@ export class SparseLU {
   // Factor the matrix with values vr + j vi (vi null for a real one).
   factor(vr, vi = null) {
     const m = this.pattern.row.length;
+    this.singular = -1;                                // the column of the first unknown that the equations leave open
     vr = padded(vr, m); if (vi) vi = padded(vi, m);
     if (this.plan?.m === m && this.#replay(vr, vi, PIVOT_REPLAY)) return this;
     this.#order(vr, vi);
@@ -161,7 +162,7 @@ export class SparseLU {
       for (let p = l0; p < l1; p++) { const a = Math.abs(wr[Li[p]]); if (a > big) big = a; }
       const mag = Math.abs(d);
       if (limit > 0 && !(mag > limit * big && mag > 0)) { wr.fill(0); return false; }
-      if (!(mag > 0)) d = TINY;
+      if (!(mag > 0)) { d = TINY; if (this.singular < 0) this.singular = this.plan.pcol[j]; }
       Dr[j] = d;
       for (let p = l0; p < l1; p++) { const i = Li[p]; Lr[p] = wr[i] / d; wr[i] = 0; }
     }
@@ -186,7 +187,7 @@ export class SparseLU {
       for (let p = l0; p < l1; p++) { const i = Li[p], a = Math.abs(wr[i]) + Math.abs(wm[i]); if (a > big) big = a; }
       const mag = Math.abs(c) + Math.abs(d);
       if (limit > 0 && !(mag > limit * big && mag > 0)) { wr.fill(0); wm.fill(0); return false; }
-      if (!(mag > 0)) c = TINY;
+      if (!(mag > 0)) { c = TINY; if (this.singular < 0) this.singular = this.plan.pcol[j]; }
       Dr[j] = c; Dm[j] = d;
       const den = c * c + d * d || TINY;
       for (let p = l0; p < l1; p++) { const i = Li[p], a = wr[i], b = wm[i]; Lr[p] = (a * c + b * d) / den; Lm[p] = (b * c - a * d) / den; wr[i] = 0; wm[i] = 0; }
@@ -250,7 +251,8 @@ const minus = a => ({m: -a.m, e: a.e});
 
 // Whether errors of ROUNDINGS * eps in the values g could make the matrix singular: the sum of |g * d log(det) / dg| tells.
 // Loops of sources leave that many unknowns open.
-function oneRoundingAway(n, nodes, flows, loops) {
+export function oneRoundingAway(n, nodes, flows, loops) {
+  for (let f = 4; f < flows.length; f += 5) if (!Number.isFinite(flows[f])) return true;
   const zero = {m: 0n, e: 0}, at = i => (i < 0 ? n : i), stamps = [];
   const A = Array.from({length: n + 1}, () => new Map()); // sparse rows; column n + 1 + r is column r of the identity
   const add = (row, c, v) => { const sum = plus(row.get(c) ?? zero, v); if (sum.m) row.set(c, sum); else row.delete(c); };
