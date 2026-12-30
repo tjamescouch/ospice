@@ -4,8 +4,8 @@ closed-loop co-simulation coupling continuous analog modified nodal analysis wit
 
 ## state
 
-- analog-to-digital (`.a2d`) Schmitt-trigger threshold and hysteresis port states (`vlo`, `vhi`)
-- digital-to-analog (`.d2a`) Norton driver states (`vdd`, `vss`, `rout`, finite slew transitions)
+- analog-to-digital (`.a2d`) port states: a Schmitt trigger that falls at `vil` and rises at `vih` (both `2.5 V` unless given, never `vil` above `vih`), or a converter of up to `32` bits (`10` unless given) between `lo` and `hi`, sampled on a named digital signal
+- digital-to-analog (`.d2a`) Norton driver states: `lo` `0 V`, `hi` `5 V`, `rout` `50` ohm, transition time `tr` `10 ns`, and the level driven for an unknown bit, `x`, halfway between, unless given
 - four-state digital register, wire, and clock state synchronized to analog transient breakpoints
 
 ## capabilities
@@ -26,5 +26,6 @@ depends on:
 
 ## invariants
 
-- digital register states at every clock edge match independent behavioral reference and Icarus Verilog (`iverilog`) simulation bit-for-bit
-- closed-loop regulated analog output agrees with independent discrete-time difference equations within `25 mV` peak (`7 mV` rms) on the reference digital buck converter
+- digital register states at every clock edge of the `3 ms` reference buck run, more than `76,000`, match the `sel2rtl` reference run and Icarus Verilog (`iverilog`) bit-for-bit; `map=lut4` gives the same registers and output over its first `0.3 ms`
+- closed-loop regulated analog output agrees with independent discrete-time difference equations within `25 mV` peak (`7 mV` rms) on the reference digital buck converter, and averages within `20 mV` of `3.3 V` before and after its load step
+- the buck's power stage agrees with `ngspice` driven by the same gate signal within `5 mV` at a `0.1 us` output step

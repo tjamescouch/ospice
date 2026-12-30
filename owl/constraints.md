@@ -16,9 +16,11 @@
 
 ## verification & safety
 
-- hold every shared analysis feature across both the python reference solver and the browser solver against `ngspice` in automated tests
+- hold every shared analysis feature in both the python reference solver and the browser solver to `ngspice` in automated tests, at the limits in [differential-verification](behaviors/differential-verification.md) [partial: `.sens` is held to finite differences only]
+- hold what `ngspice` lacks (`LEVEL=44`, `.optimize`, `.mc`, `.digital`) to theory or to a second implementation
 - sanitize any external spice deck before passing it to `ngspice` in batch mode: strip `.control` blocks, `*#` shell escapes, and `*ng_script` headers, and reject out-of-repository `.include` or file-reading cards
-- refuse unsupported spice elements, analysis directives, or model levels explicitly by name rather than ignoring unknown tokens
+- refuse unsupported spice elements, analysis directives, model levels, waveforms, and options explicitly by name rather than ignoring unknown tokens [partial: element letters, `LEVEL`s, instance settings, `.lib`, `.include`, `.if`, `.func`, and most model parameters that `ngspice` acts on are refused; both engines silently drop any other unknown dot-card (`.pz`, `.tf`, `.step`, a misspelling), unknown options (`gmin=`, `reltol=`), unknown source waveforms, and model parameters outside the refusal list]
+- never answer a question the deck did not ask [partial: `.dc` over a resistor or `temp` returns a flat curve, and `POLY(...)` on `E` or `G` is read as a node name; both have to work or be refused]
 
 ## layout & style
 
