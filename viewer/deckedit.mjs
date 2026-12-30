@@ -21,9 +21,8 @@ function elements(text) {
   let at = 0, first = true, depth = 0, open = null;
   for (const raw of text.split('\n')) {
     const code = raw.split(/[;$]/)[0], lead = code.trimStart(), tokens = [...code.matchAll(/[^\s=]+|=/g)].map(m => ({at: at + m.index, end: at + m.index + m[0].length, text: m[0]}));
-    const title = first && !/^[*.RCLKVIDMJQEGFHX]/i.test(lead);
     if (/^\.end\s*$/i.test(lead)) break;
-    if (lead && !title && lead[0] !== '*') {
+    if (lead && !first && lead[0] !== '*') {
       if (lead[0] === '+') {
         if (tokens[0].text === '+') tokens.shift(); else { tokens[0].at++; tokens[0].text = tokens[0].text.slice(1); }
         if (open) { open.tokens.push(...tokens); open.lines[1] = at + raw.length + 1; }

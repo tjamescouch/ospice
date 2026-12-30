@@ -1,0 +1,122 @@
+"""Everything a deck says is either done, as ngspice does it, or refused by name with its line. Nothing is dropped.
+
+The decks that run are held to ngspice in both engines by tests/corpus/corpus.py. Each case here was once ignored
+without a word, or crashed.
+"""
+from __future__ import annotations
+
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+import pytest
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent / "corpus"))
+import corpus
+import models
+import ospice
+
+RC = "R1 a b 1k\nC1 b 0 100n\n"
+DIODE = "V1 a 0 5\nR1 a b 1k TC1=2m\nD1 b 0 DM\nR2 b 0 10k\n.model DM D(IS=1e-14 RS=5)\n"
+RUNS = {
+    "EXP": f"V1 a 0 EXP(1 3 .5m .3m 2m .4m)\n{RC}.tran 2u 4m",
+    "EXP that never falls": f"V1 a 0 EXP(1 3 .5m .3m 1)\n{RC}.op\n.tran 2u 4m",
+    "SFFM": f"V1 a 0 SFFM(1 2 1k 3 300)\n{RC}.op\n.tran 5u 4m",
+    "SFFM, delay and phases": f"V1 a 0 SFFM(1 2 1k 3 300 .3005m 30 60)\n{RC}.op\n.tran 1u 4m",
+    "SFFM, an index too large": f"V1 a 0 SFFM(1 2 1k 30 300)\n{RC}.tran 5u 4m",
+    "current source with EXP": f"I1 0 b EXP(0 1m .1m .2m 1m .1m)\nR1 b 0 1k\nC1 b 0 100n\n.tran 20u 3m",
+    "SIN without a frequency": f"V1 a 0 SIN(1 2)\n{RC}.tran 20u 4m",
+    "SINE, no brackets": f"V1 a 0 DC 1 SINE 1 2 500\n{RC}.op\n.tran 20u 4m",
+    "PULSE with edges of no length": f"V1 a 0 PULSE(0 1 .5m 0 0 1m 3m)\n{RC}.tran 50u 6m",
+    "PULSE without a width": f"V1 a 0 PULSE(0 1 .5m .3m .4m)\n{RC}.tran 20u 4m",
+    "AC without a size": f"V1 a 0 AC\n{RC}.ac dec 5 10 100k",
+    "one frequency": f"V1 a 0 AC 1\n{RC}.ac lin 1 1k 1k",
+    "sweep a resistor": DIODE + ".dc R1 100 2k 100\n.temp 60",
+    "sweep the temperature": DIODE + ".dc TEMP -40 125 15",
+    "sweep the temperature downwards": DIODE + ".dc temp 125 -40 -15",
+    "sweep a source at temperatures": DIODE + ".dc V1 0 5 .5 temp 0 100 50",
+    "sweep a resistor at voltages": DIODE + ".dc R1 500 2k 500 V1 1 5 2",
+    "sweep the temperature, then go on": DIODE + ".dc temp 0 100 25\n.op",
+    "a title that looks like a part": None,
+    "gmin": "V1 a 0 -5\nR1 a b 10meg\nD1 b 0 DM\n.model DM D(IS=1e-15)\n.options gmin=1e-9\n.op",
+    "names ngspice knows by two spellings": "V1 a 0 2\nR1 a b 1k\nQ1 b b 0 QM\n.model QM NPN(IS=1e-15 PE=.8 ME=.4 CJE=2p PC=.6 MC=.4 CJC=1p CSUB=1p PS=.6 MS=.4)\nM1 b b 0 0 MM\n.model MM NMOS(U0=500 TOX=50n VTO=.6)\n"
+        "D1 b 0 DM\n.model DM D(CJ=1p IK=1m VB=4 IB=1m)\nV2 a c AC 1\nR2 c b 1k\n.op\n.ac dec 3 1meg 10g",
+    "POLY": "V1 a 0 1\nV2 b 0 2\nE1 c 0 POLY(2) a 0 b 0 1 2 3 .5 .25 .125\nR1 c 0 1k\nG1 d 0 POLY(1) c 0 0 1m 2u\nR2 d 0 1k\n.op\n.dc V1 -1 1 .25",
+    "POLY of currents": "V1 a 0 3\nR1 a 0 1k\nF1 b 0 POLY(1) V1 1m 2 100\nR2 b 0 1k\nH1 c 0 POLY(1) V1 .5 1k\nR3 c 0 1k\n.op\n.dc V1 -1 1 .25",
+    "VALUE": "V1 a 0 1\nR9 a 0 1k\nE1 c 0 VALUE={v(a)*2+v(a)^2}\nR1 c 0 1k\nG1 d 0 VALUE = {1m*v(c,a)}\nR2 d 0 1k\n.op\n.dc V1 -1 1 .25",
+}
+
+
+@pytest.mark.parametrize("what", RUNS)
+def test_against_ngspice(what):
+    deck = f"* {what}\n{RUNS[what]}\n.end\n" if RUNS[what] else "Voltage divider, V1 over R1 and R2\nV1 a 0 5\nR1 a b 1k\nR2 b 0 2k\n.op\n.end\n"
+    for engine, r in corpus.judge(deck).items():
+        assert r["status"] == "ok", (engine, r["status"], r["detail"], r["ratio"])
+
+
+BASE = "V1 a 0 1\nR1 a b 1k\nR2 b 0 1k\n"        # lines 2 to 4
+REFUSED = [
+    # card, what the message names. The card is line 5.
+    *[(c, c.split()[0]) for c in (".pz a 0 b 0 vol pz", ".tf v(b) V1", ".four 1k v(b)", ".step param x 1 2 1", ".disto dec 5 1 10", ".nonsense", ".meas tran x max v(b)", ".control",
+                                  ".lib x.lib", ".endl", ".save_all", ".dc", ".dc V1 0 1", ".ac dec 5 1", ".tran 1n", ".noise v(b) V1 dec 5", ".sens")],
+    (".dc V1 0 1 0", ".dc"), (".dc nosuch 0 1 .1", "nosuch"), (".dc C9 0 1 .1", "c9"), (".dc V1 0 1 .1 R9 1 2 1", "r9"), (".dc V1 0 1 .1 R2", ".dc"), (".ac foo 5 1 10", "foo"),
+    (".noise v(nowhere) V1 dec 5 1 10", "nowhere"), (".noise v(b) V9 dec 5 1 10", "v9"), (".noise v(a,b) V1 dec 5 1 10", "a,b"), (".sens v(nowhere)", "nowhere"),
+    (".ic v(nowhere)=1", "nowhere"), (".nodeset v(nowhere)=1", "nowhere"), (".ic i(L1)=1", "i(L1)=1"), (".tran 1n 1u uic 0 0 0 5", "5"),
+    (".options scale=1u", "scale"), (".options rshunt=1g", "rshunt"), (".options wibble", "wibble"), (".options method=euler", "euler"),
+    *[(f"V2 c 0 {w}\nR3 c 0 1", n) for w, n in (("AM(1 2 100 1k)", "AM"), ("TRNOISE(1m 1n 0 0)", "TRNOISE"), ("TRRANDOM(1 1n)", "TRRANDOM"), ("PWL FILE=x.csv", "FILE"), ("PWL(0 0 1m 1) r=0", "r=0"),
+                                                ("PWL(0 0 1m)", "PWL"), ("PWL(1m 0 0 1)", "PWL"), ("SFFM(1 2 1k)", "SFFM"), ("1 Rser=5", "Rser"), ("5 foo", "foo"), ("SIN(0 1 1k) PULSE(0 1)", "PULSE"), ("SIN(0 x 1k)", "x"), ("DC", "DC"))],
+    ("K1 L1 L2 .9", "l1"), ("L1 b 0 1u\nK1 L1 L9 .9", "l9"), ("L1 b 0 1u\nL2 c 0 1u\nK1 L1 L2 .9 3", "3"), ("L1 b 0 1u\nL2 c 0 1u\nK1 L1 L2 1.5", "1.5"),
+    ("E1 c 0 TABLE {v(a)}=(0,0) (1,1)\nR3 c 0 1", "TABLE"), ("E1 c 0 LAPLACE {v(a)} {1/s}\nR3 c 0 1", "LAPLACE"), ("E1 c 0 a 0 2 TC1=1\nR3 c 0 1", "TC1"), ("G1 c 0 a 0 2 M=2\nR3 c 0 1", "M=2"),
+    ("F1 c 0 V1 2 M=2\nR3 c 0 1", "M=2"), ("E1 c 0 POLY(2) a 0 1 2\nR3 c 0 1", "POLY"), ("E1 c 0 POLY(1) a 0 2\nR3 c 0 1", "POLY"), (".ac dec 5 10 1", "rise"), (".ac dec 5 0 10", "above zero"), ("E1 c 0 a", "incomplete"), ("X1", "incomplete"), ("E1 c 0 VALUE=\nR3 c 0 1", "VALUE"),
+    ("R1 a 0 5", "r1"), ("D1 b 0 DM\n.model DM D(BFF=1)", "BFF"), ("Q1 b b 0 QM\n.model QM NPN(TBF1=1m)", "TBF1"), ("J1 b 0 0 JM\n.model JM NJF(VTOTC=1m)", "VTOTC"),
+    ("M1 b b 0 0 MM\n.model MM NMOS(THETA=.1)", "THETA"), ("S1 b 0 a 0 SM\n.model SM SW(VON=1)", "VON"), ("D1 b 0 DM\n.model DM D(IS=1n junk)", "junk"),
+]
+
+
+@pytest.mark.parametrize("card,names", REFUSED)
+def test_refused_by_name(card, names):
+    for engine, command in corpus.ENGINES.items():
+        status, detail, _ = corpus.engine(command, f"* refused\n{BASE}{card}\n.op\n.end\n")
+        assert status == "refused" and names.lower() in detail.lower(), (engine, status, detail)
+
+
+def test_a_refusal_gives_the_line():
+    deck = "Title\n* comment\n\n.subckt CELL p\nR1 p 0 1k\nR2 p\n+ 0 2k wibble\n.ends\nV1 a 0 1\nX1 a CELL\n.op\n.end\n"
+    for command in corpus.ENGINES.values():
+        assert "line 6" in corpus.engine(command, deck)[1]
+        assert "line 11" in corpus.engine(command, deck.replace(" wibble", "").replace(".op", ".wibble"))[1]
+
+
+def test_what_is_only_about_output_or_effort_is_accepted():
+    more = (".print dc v(b)\n.plot v(b)\n.save all\n.probe v(b)\n.width out=80\n.title Mine\n.options acct noacct list reltol=1e-4 abstol=1p itl1=200 post savecurrents\n"
+            "D1 b 0 DM\n.model DM D(IS=1e-14 mfg=ACME Iave=1 Vpk=20 TRS1=0 BV_MAX=50)\n.op\n")
+    for name, command in corpus.ENGINES.items():
+        assert corpus.engine(command, f"* fine\n{BASE}{more}.end\n")[0] == "ok", name
+
+
+def test_the_default_times_of_exp_are_steps_of_tran():
+    """corpus.py gives ngspice a finer step, which would change them. ngspice-47: TD1 = TAU1 = TAU2 = tstep, TD2 = TD1 + tstep."""
+    read = lambda spec: [corpus.engine(c, f"t\nV1 a 0 EXP({spec})\nR1 a 0 1\n.tran 10u 200u\n.end\n")[2]["tran"][1]["v(a)"] for c in corpus.ENGINES.values()]
+    ref = corpus.ngspice_oracle.parse_raw(corpus.ngspice_oracle._batch("t\nV1 a 0 EXP(1 3)\nR1 a 0 1\n.tran 10u 200u 0 .01u\n.end\n", raw=True)[0])[0]["data"]
+    for ours, spelt in zip(read("1 3"), read("1 3 10u 10u 20u 10u")):
+        assert abs(ours - spelt).max() < 1e-12
+        assert abs(ours - corpus.np.interp(corpus.np.arange(21) * 1e-5, ref["time"], ref["v(a)"])).max() < 1e-3
+
+
+def test_both_engines_have_the_same_tables():
+    js = subprocess.run(["node", "--input-type=module", "-e", f"import * as m from {json.dumps(str(ospice.HERE / 'viewer' / 'models.mjs'))}; "
+                         "process.stdout.write(JSON.stringify([m.READ, m.REFUSED, m.ALIASES, m.NOTES, m.OPTIONS]))"], capture_output=True, text=True, check=True).stdout
+    plain = lambda o: {k: plain(v) for k, v in o.items()} if isinstance(o, dict) else sorted(o) if isinstance(o, (set, frozenset, list)) else o
+    assert [plain(o) for o in json.loads(js)] == [plain(o) for o in (models.READ, models.REFUSED, models.ALIASES, models.NOTES, models.OPTIONS)]
+
+
+@pytest.mark.parametrize("device,kind", [("Diode", "d"), ("BJT", "q"), ("Mos1", "m"), ("JFET", "j"), ("Switch", "sw"), ("CSwitch", "csw")])
+def test_every_model_parameter_of_ngspice_has_a_place(device, kind):
+    """ngspice's own list: each name is read, another spelling of one that is read, refused, or a note that changes nothing."""
+    log = corpus.ngspice_oracle._batch(f"t\nV1 a 0 1\nR1 a 0 1\n.control\ndevhelp {device}\n.endc\n.end\n", raw=False)[1]
+    names = re.findall(r"^\s*\d+\s+(\S+)\s+(?:in|inout)\s", log.split("Model Parameters")[1].split("Instance Parameters")[0], flags=re.M)
+    assert len(names) >= 5
+    polarity = {"d", "npn", "pnp", "nmos", "pmos", "njf", "pjf", "sw", "csw"} - ({"d"} if kind == "q" else set())
+    assert [n for n in names if n.lower() not in polarity | set(models.READ[kind]) | set(models.REFUSED[kind]) | set(models.ALIASES[kind]) | set(models.NOTES[kind])] == []

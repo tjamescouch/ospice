@@ -224,9 +224,9 @@ def oracle(deck: str, refine: int) -> dict[str, dict[str, np.ndarray]]:
 # ---- Comparing
 
 def our_name(vector: str) -> str | None:
-    """ngspice's v(x1.x2.n) is v(1_2_n) here. None for what ospice has no word for."""
+    """ngspice's v(x1.x2.n) is v(1_2_n) here. None for what ospice has no word for, such as the node e1_int1 that ngspice puts inside VALUE=."""
     m = re.fullmatch(r"([vi])\((.+)\)", vector)
-    if not m or "#" in m[2] or m[2].endswith("-sweep") or (m[1] == "i" and "." in m[2]):
+    if not m or "#" in m[2] or re.search(r"(^|\.)[eg]\w*_int\d+$", m[2]) or m[2].endswith("-sweep") or (m[1] == "i" and "." in m[2]):
         return None
     *inside, last = m[2].split(".")
     return f"{m[1]}({''.join(f'{x[1:]}_' for x in inside)}{last})" if all(x.startswith("x") for x in inside) else None

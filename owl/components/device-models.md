@@ -33,5 +33,5 @@ depends on:
 ## invariants
 
 - every conductance and transcapacitance stamp equals the exact symbolic partial derivative of its constitutive current or terminal charge equation
-- every model parameter that `ngspice` acts on and these models lack is refused by name unless it is given at its harmless default, in both engines alike [partial: both silently ignore at least `TBF1`, `TRB1`, `TRE1`, and `TNF1` on a bjt and `VTOTC` and `BETATCE` on a jfet, and then differ from `ngspice` away from `27 C`]
+- every model parameter that `ngspice` acts on and these models lack is refused by name unless it is given at its harmless default, in both engines alike
 - the 16 `LEVEL=44` mosfet transcapacitances satisfy charge conservation (`sum_i C_ij = 0`) and conserve isolated charge-pump nodal charge within `1e-14 C` over `1,000` switching cycles

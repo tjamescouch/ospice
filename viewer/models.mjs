@@ -8,25 +8,61 @@ export const EPS_OX = 3.9 * 8.854214871e-12;             // SPICE's value, 3e-6 
 const EPS_SI = 11.7 * 8.854214871e-12, T_REF = 300.15;   // where SPICE's built-in constants hold
 const EKV_LEVEL = 44;                                     // .model LEVEL that selects the EKV-style MOSFET; 1 is Shichman-Hodges
 
-// Parameters that ngspice acts on and these models do not have. The value beside one is its harmless default.
-const REFUSED = {
-  d: {fc: 0.5, fcs: 0.5, nbv: null, jsw: 0, js: null, cjp: 0, cjsw: 0, ns: null, ikr: 0, ikp: 0, tnom: null, trs: 0, trs1: 0, trs2: 0, tm1: 0, tm2: 0,
-    ttt1: 0, ttt2: 0, tcv: 0, tlev: 0, tlevc: 0, jtun: 0, jtunsw: 0, level: 1, rsw: 0},
-  q: {fc: 0.5, irb: 0, ptf: 0, nkf: 0.5, nk: 0.5, tnom: null, level: 1, rco: 0, tlev: 0, tlevc: 0, iss: 0},
-  m: {fc: 0.5, tnom: null, tpg: 1, nss: 0},
-  j: {fc: 0.5, b: 1, tnom: null, level: 1, tcv: 0, bex: 0, xti: null, eg: null},
+// The tables below are those of src/models.py, which says more about them; tests/test_input.py holds the two together.
+const words = text => text.split(' '), all = (text, v) => Object.fromEntries(words(text).map(k => [k, v]));
+// What each kind of model reads.
+export const READ = {
+  d: words('is n rs bv ibv ikf isr nr cjo cj0 vj pb m mj tt eg xti kf af'),
+  q: words('is bf br nf nr vaf va var vb ikf ik ikr ise ne isc nc rb rbm rc re cje vje mje cjc vjc mjc xcjc cjs ccs vjs mjs subs tf tr xtf vtf itf eg xti xtb kf af'),
+  m: words('level vto vt0 kp gamma phi lambda eta ucrit cox tox uo nsub w l ld rd rs rsh is js cbd cbs cj cjsw pb mj mjsw cgs cgd cgso cgdo cgbo kf af nlev'),
+  j: words('vto vt0 beta lambda is pb cgs cgd rd rs kf af'),
+  sw: words('vt vh ron roff'), csw: words('it ih ron roff'),
+};
+// Other spellings that ngspice takes for the same parameter.
+export const ALIASES = {
+  d: {cj: 'cjo', ik: 'ikf', vb: 'bv', vrb: 'bv', var: 'bv', ib: 'ibv', isw: 'jsw', nz: 'nbv', tref: 'tnom'},
+  q: {pe: 'vje', me: 'mje', pc: 'vjc', mc: 'mjc', csub: 'cjs', ps: 'vjs', ms: 'mjs', tref: 'tnom'},
+  m: {u0: 'uo'}, j: {}, sw: {}, csw: {},
+};
+// Parameters that ngspice acts on and these models do not have. A value beside one is its default, which is harmless.
+export const REFUSED = {
+  d: {fc: 0.5, fcs: 0.5, nbv: null, jsw: 0, js: null, cjp: 0, cjsw: 0, ns: null, ikr: 0, ikp: 0, tnom: null, area: 1, gap1: 7.02e-4, gap2: 1108, vp: 0, level: 1,
+    ...all('trs trs1 trs2 tm1 tm2 ttt1 ttt2 tcv tbv1 tlev tlevc cta ctc ctp tpb tvj tphp jtun jtunsw rsw pj rth0', 0)},
+  q: {fc: 0.5, nkf: 0.5, nk: 0.5, tnom: null, level: 1, ibe: null, ibc: null, c2: null, c4: null, ns: 1,
+    ...all('irb ptf rco tlev tlevc iss quasimod ctc cte cts tvjc tvje tvjs trb trc tre', 0),
+    ...all(words('bf br ikf ikr irb nc ne nf nr rb rc re rm vaf var itf tf tr mje mjc mjs ns is ise isc iss').map(k => `t${k}1 t${k}2`).join(' '), 0)},
+  m: {fc: 0.5, tnom: null, tpg: 1, nss: 0, gdsnoi: 1},
+  j: {fc: 0.5, b: 1, n: 1, tnom: null, level: 1, tcv: 0, vtotc: 0, bex: 0, betatce: 0, xti: null, eg: null, nlev: 2, gdsnoi: 1},
   sw: {}, csw: {},
 };
+// What changes nothing: ratings, a vendor's notes, and the parameters of an effect that is refused by its own name.
+const NOTED = words('mfg type vds vgs_max vgd_max vgb_max vds_max vbs_max vbd_max vgsr_max vgdr_max vgbr_max vbsr_max vbdr_max id_max ig_max te_max pd_max');
+export const NOTES = {
+  d: [...NOTED, ...words('iave vpk fv_max bv_max php vjsw mjsw ntun xtitun keg cth0 lm lp wm wp xom xoi xm xp xw')],
+  q: [...NOTED, ...words('vceo icrating vo gamma qco vg cn d vbe_max vbc_max vce_max ic_max ib_max rth0')],
+  m: [...NOTED, 'ron', 'qg'], j: NOTED, sw: [], csw: [],
+};
+// Settings of .options that change what is printed or how hard ngspice tries, never the circuit.
+export const OPTIONS = words('acct noacct list node nopage nomod opts noinit numdgt post plotwinsize savecurrents reltol abstol vntol chgtol trtol pivtol pivrel '
+  + 'itl1 itl2 itl3 itl4 itl5 itl6 maxord xmu gminsteps srcsteps noopiter klu sparse device timeint voltagelimiterflag');
 const KINDS = {d: 'd', npn: 'q', pnp: 'q', nmos: 'm', pmos: 'm', njf: 'j', pjf: 'j', sw: 'sw', csw: 'csw'};
 // What may follow the model's name (or the value) on an element line.
 const JUNCTION = ['area', 'm', 'temp', 'dtemp'], PASSIVE = ['tc1', 'tc2', 'm', 'temp', 'dtemp'];
 export const INSTANCE = {D: JUNCTION, Q: JUNCTION, J: JUNCTION, M: ['w', 'l', 'm', 'ad', 'as', 'pd', 'ps', 'nrd', 'nrs', 'temp', 'dtemp'], R: PASSIVE, C: ['ic', ...PASSIVE], L: ['ic', ...PASSIVE]};
 
+// A .model card's parameters under the names that the models read, without those that change nothing.
+export function card(type, given, value) {
+  const kind = KINDS[type], out = {};
+  if (kind) for (const [k, v] of given) if (READ[kind].includes(k) || !NOTES[kind].includes(k)) out[ALIASES[kind][k] ?? k] = value(v);
+  return out;                                              // nothing for an unknown type, which is refused if anything uses it
+}
+export const known = type => type in KINDS;
+
 // Refuse a model whose card asks for physics that is not here.
 export function check(name, {type, params: mp}) {
   const kind = KINDS[type];
   if (!kind) throw new Error(`Unsupported .model type '${type}' (${name})`);
-  for (const [k, harmless] of Object.entries(REFUSED[kind])) if (k in mp && mp[k] !== harmless) throw new Error(`Unsupported parameter ${k.toUpperCase()} in .model ${name}`);
+  for (const [k, v] of Object.entries(mp)) if (!READ[kind].includes(k) && v !== REFUSED[kind][k]) throw new Error(`Unsupported parameter ${k.toUpperCase()} in .model ${name}`);
   if (kind === 'm' && ![1, EKV_LEVEL].includes(mp.level ?? 1)) throw new Error(`Unsupported MOSFET LEVEL ${mp.level} in .model ${name}: there are 1 and ${EKV_LEVEL}`);
   const rb = mp.rb ?? 0, rbm = mp.rbm ?? rb;
   if (kind === 'q' && rbm >= 0 && rbm < rb) throw new Error(`Unsupported RBM below RB in .model ${name}`);

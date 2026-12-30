@@ -17,16 +17,45 @@ EKV_LEVEL = 44.0             # .model LEVEL that selects the EKV-style MOSFET; 1
 EPS_OX = 3.9 * 8.854214871e-12  # SPICE's value, 3e-6 above the physical one
 EPS_SI = 11.7 * 8.854214871e-12
 
+# What each kind of model reads.
+READ: dict[str, list[str]] = {
+    "d": "is n rs bv ibv ikf isr nr cjo cj0 vj pb m mj tt eg xti kf af".split(),
+    "q": ("is bf br nf nr vaf va var vb ikf ik ikr ise ne isc nc rb rbm rc re cje vje mje cjc vjc mjc xcjc cjs ccs vjs mjs subs "
+          "tf tr xtf vtf itf eg xti xtb kf af").split(),
+    "m": ("level vto vt0 kp gamma phi lambda eta ucrit cox tox uo nsub w l ld rd rs rsh is js cbd cbs cj cjsw pb mj mjsw "
+          "cgs cgd cgso cgdo cgbo kf af nlev").split(),
+    "j": "vto vt0 beta lambda is pb cgs cgd rd rs kf af".split(),
+    "sw": "vt vh ron roff".split(), "csw": "it ih ron roff".split(),
+}
+# Other spellings that ngspice takes for the same parameter.
+ALIASES: dict[str, dict[str, str]] = {
+    "d": {"cj": "cjo", "ik": "ikf", "vb": "bv", "vrb": "bv", "var": "bv", "ib": "ibv", "isw": "jsw", "nz": "nbv", "tref": "tnom"},
+    "q": {"pe": "vje", "me": "mje", "pc": "vjc", "mc": "mjc", "csub": "cjs", "ps": "vjs", "ms": "mjs", "tref": "tnom"},
+    "m": {"u0": "uo"}, "j": {}, "sw": {}, "csw": {},
+}
 # Parameters that ngspice acts on and these models do not have. A value listed beside one is its default, which is harmless.
 REFUSED: dict[str, dict[str, float | None]] = {
     "d": {"fc": 0.5, "fcs": 0.5, "nbv": None, "jsw": 0.0, "js": None, "cjp": 0.0, "cjsw": 0.0, "ns": None, "ikr": 0.0, "ikp": 0.0, "tnom": None,
-          "trs": 0.0, "trs1": 0.0, "trs2": 0.0, "tm1": 0.0, "tm2": 0.0, "ttt1": 0.0, "ttt2": 0.0, "tcv": 0.0, "tlev": 0.0, "tlevc": 0.0,
-          "jtun": 0.0, "jtunsw": 0.0, "level": 1.0, "rsw": 0.0},
-    "q": {"fc": 0.5, "irb": 0.0, "ptf": 0.0, "nkf": 0.5, "nk": 0.5, "tnom": None, "level": 1.0, "rco": 0.0, "tlev": 0.0, "tlevc": 0.0, "iss": 0.0},
-    "m": {"fc": 0.5, "tnom": None, "tpg": 1.0, "nss": 0.0},
-    "j": {"fc": 0.5, "b": 1.0, "tnom": None, "level": 1.0, "tcv": 0.0, "bex": 0.0, "xti": None, "eg": None},
+          "area": 1.0, "gap1": 7.02e-4, "gap2": 1108.0, "vp": 0.0, "level": 1.0,
+          **dict.fromkeys(("trs trs1 trs2 tm1 tm2 ttt1 ttt2 tcv tbv1 tlev tlevc cta ctc ctp tpb tvj tphp jtun jtunsw rsw pj rth0").split(), 0.0)},
+    "q": {"fc": 0.5, "nkf": 0.5, "nk": 0.5, "tnom": None, "level": 1.0, "ibe": None, "ibc": None, "c2": None, "c4": None, "ns": 1.0,
+          **dict.fromkeys(("irb ptf rco tlev tlevc iss quasimod ctc cte cts tvjc tvje tvjs trb trc tre").split(), 0.0),
+          **{f"t{k}{i}": 0.0 for k in "bf br ikf ikr irb nc ne nf nr rb rc re rm vaf var itf tf tr mje mjc mjs ns is ise isc iss".split() for i in (1, 2)}},
+    "m": {"fc": 0.5, "tnom": None, "tpg": 1.0, "nss": 0.0, "gdsnoi": 1.0},
+    "j": {"fc": 0.5, "b": 1.0, "n": 1.0, "tnom": None, "level": 1.0, "tcv": 0.0, "vtotc": 0.0, "bex": 0.0, "betatce": 0.0, "xti": None, "eg": None, "nlev": 2.0, "gdsnoi": 1.0},
     "sw": {}, "csw": {},
 }
+# What changes nothing: ratings, a vendor's notes, and the parameters of an effect that is refused by its own name.
+_NOTED = "mfg type vds vgs_max vgd_max vgb_max vds_max vbs_max vbd_max vgsr_max vgdr_max vgbr_max vbsr_max vbdr_max id_max ig_max te_max pd_max".split()
+NOTES: dict[str, list[str]] = {
+    "d": [*_NOTED, *"iave vpk fv_max bv_max php vjsw mjsw ntun xtitun keg cth0 lm lp wm wp xom xoi xm xp xw".split()],
+    "q": [*_NOTED, *"vceo icrating vo gamma qco vg cn d vbe_max vbc_max vce_max ic_max ib_max rth0".split()],
+    "m": [*_NOTED, "ron", "qg"], "j": [*_NOTED], "sw": [], "csw": [],
+}
+# Settings of .options that change what is printed or how hard ngspice tries, never the circuit. ospice keeps its own limits, which are tighter
+# than SPICE's defaults.
+OPTIONS = ("acct noacct list node nopage nomod opts noinit numdgt post plotwinsize savecurrents reltol abstol vntol chgtol trtol pivtol pivrel "
+           "itl1 itl2 itl3 itl4 itl5 itl6 maxord xmu gminsteps srcsteps noopiter klu sparse device timeint voltagelimiterflag").split()
 KINDS = {"d": "d", "npn": "q", "pnp": "q", "nmos": "m", "pmos": "m", "njf": "j", "pjf": "j", "sw": "sw", "csw": "csw"}
 # What may follow the model's name on an element line. IC only matters under .tran uic, OFF only guides the first guess.
 INSTANCE = {"D": {"area", "m", "temp", "dtemp"}, "Q": {"area", "m", "temp", "dtemp"}, "J": {"area", "m", "temp", "dtemp"},
@@ -34,13 +63,21 @@ INSTANCE = {"D": {"area", "m", "temp", "dtemp"}, "Q": {"area", "m", "temp", "dte
             "R": {"tc1", "tc2", "m", "temp", "dtemp"}, "C": {"ic", "tc1", "tc2", "m", "temp", "dtemp"}, "L": {"ic", "tc1", "tc2", "m", "temp", "dtemp"}}
 
 
+def card(mtype: str, given: dict[str, str], value: Any) -> dict[str, float]:
+    """A .model card's parameters under the names that the models read, without those that change nothing."""
+    kind = KINDS.get(mtype)
+    if kind is None:                 # refused if anything uses it
+        return {}
+    return {ALIASES[kind].get(k, k): value(v) for k, v in given.items() if k not in NOTES[kind] or k in READ[kind]}
+
+
 def check(name: str, mtype: str, mp: dict[str, float]) -> None:
     """Refuse a model whose card asks for physics that is not here."""
     kind = KINDS.get(mtype)
     if kind is None:
         raise ValueError(f"Unsupported .model type {mtype!r} ({name})")
-    for k, harmless in REFUSED[kind].items():
-        if k in mp and mp[k] != harmless:
+    for k, v in mp.items():
+        if k not in READ[kind] and v != REFUSED[kind].get(k):
             raise ValueError(f"Unsupported parameter {k.upper()} in .model {name}")
     if kind == "m" and mp.get("level", 1.0) not in (1.0, EKV_LEVEL):
         raise ValueError(f"Unsupported MOSFET LEVEL {mp['level']:g} in .model {name}: there are 1 and {EKV_LEVEL:g}")
