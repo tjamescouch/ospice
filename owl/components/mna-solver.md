@@ -12,7 +12,7 @@ analog spice netlist parser and modified nodal analysis solver implemented with 
 
 - parse spice decks containing `R`, `C`, `L`, coupled `K` inductors, independent `V`/`I` sources (`DC`, `AC`, `SIN`, `PULSE`, `EXP`, `PWL`, `SFFM`), controlled `E`/`G`/`F`/`H` sources, `B` expression sources, `S`/`W` switches, `D`, `M`, `J`, `Q`, `.global` nodes, and nested `.subckt` / `X` hierarchies
 - take a deck's first line as its title, whatever it starts with, as `ngspice` does
-- accept `{expressions}` as values, and `.param` cards and parameters in subcircuits [not-implemented: refused, not ignored; `10` external corpus decks stop there, and `2` more once their titles are read]
+- accept `{expressions}` as values, and `.param` cards and parameters in subcircuits [not-implemented: refused, not ignored; `7` external corpus decks stop there]
 - accept a `.model` card whose brackets span lines without a `+`, and `VDMOS` and `LEVEL=3` transistors [not-implemented: `1` external corpus deck stops at each]
 - solve nonlinear `.op` operating points using damped Newton-Raphson with pn-junction voltage limiting, then source stepping, then `gmin` stepping; a solution is accepted when the worst nodal current error is below `1e-11 A` and the last step below `1e-10`, or `1e-9 A` and `1e-12`, and otherwise only if the error is below `1e-5 A` and the step below `1e-9` of the largest unknown
 - sweep 1d and 2d `.dc` transfer curves across independent sources, resistors, and `temp`

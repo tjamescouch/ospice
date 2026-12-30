@@ -55,7 +55,7 @@ NOTES: dict[str, list[str]] = {
 # Settings of .options that change what is printed or how hard ngspice tries, never the circuit. ospice keeps its own limits, which are tighter
 # than SPICE's defaults.
 OPTIONS = ("acct noacct list node nopage nomod opts noinit numdgt post plotwinsize savecurrents reltol abstol vntol chgtol trtol pivtol pivrel "
-           "itl1 itl2 itl3 itl4 itl5 itl6 maxord xmu gminsteps srcsteps noopiter klu sparse device timeint voltagelimiterflag").split()
+           "itl1 itl2 itl3 itl4 itl5 itl6 maxord limpts xmu gminsteps srcsteps noopiter klu sparse device timeint voltagelimiterflag").split()
 KINDS = {"d": "d", "npn": "q", "pnp": "q", "nmos": "m", "pmos": "m", "njf": "j", "pjf": "j", "sw": "sw", "csw": "csw"}
 # What may follow the model's name on an element line. IC only matters under .tran uic, OFF only guides the first guess.
 INSTANCE = {"D": {"area", "m", "temp", "dtemp"}, "Q": {"area", "m", "temp", "dtemp"}, "J": {"area", "m", "temp", "dtemp"},

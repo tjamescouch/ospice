@@ -44,7 +44,7 @@ export const NOTES = {
 };
 // Settings of .options that change what is printed or how hard ngspice tries, never the circuit.
 export const OPTIONS = words('acct noacct list node nopage nomod opts noinit numdgt post plotwinsize savecurrents reltol abstol vntol chgtol trtol pivtol pivrel '
-  + 'itl1 itl2 itl3 itl4 itl5 itl6 maxord xmu gminsteps srcsteps noopiter klu sparse device timeint voltagelimiterflag');
+  + 'itl1 itl2 itl3 itl4 itl5 itl6 maxord limpts xmu gminsteps srcsteps noopiter klu sparse device timeint voltagelimiterflag');
 const KINDS = {d: 'd', npn: 'q', pnp: 'q', nmos: 'm', pmos: 'm', njf: 'j', pjf: 'j', sw: 'sw', csw: 'csw'};
 // What may follow the model's name (or the value) on an element line.
 const JUNCTION = ['area', 'm', 'temp', 'dtemp'], PASSIVE = ['tc1', 'tc2', 'm', 'temp', 'dtemp'];
