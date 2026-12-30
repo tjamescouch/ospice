@@ -5,6 +5,7 @@
 //
 // And of {expressions} and .param, whose names and numbers are known before anything runs: number('2 * r + 1k', params).
 // src/expr.py is the same in Python. Functions, grouping (2^3^2 is 64) and corner cases are ngspice's, which differ between the two.
+// if() and limit() are LTspice's and PSpice's, where those agree.
 const TOKEN = /\s*(?:((?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)([a-z]*)|([a-z_][\w.#]*)|(\*\*|&&|\|\||[<>=!]=|<>|[-+*/^()<>?:,!]))/y;
 export const PROBE = '([vi])\\s*\\(\\s*([^\\s,()]+)\\s*(?:,\\s*([^\\s,()]+)\\s*)?\\)';
 const PROBE_AT = new RegExp(`\\s*${PROBE}`, 'y');
@@ -88,6 +89,17 @@ export function parse(text, names = {}, constant = false) {
     while (take(',')) args.push(ternary());
     need(')');
     if (((v === 'min' || v === 'max') && args.length === 2) || ((own(FN1, v) || (constant && own(CONSTANT, v))) && args.length === 1)) return {op: v, args};
+    if (v === 'if' && args.length === 3) {
+      if (!boolean(args[0])) throw new Error(`Unsupported: the condition of if() in '${text}' is no comparison, and simulators differ on which numbers are true: write it as one, such as v(a) > 0.5`);
+      return {op: '?', args};
+    }
+    if (v === 'limit' && args.length === 3) {
+      const [lo, hi] = args.slice(1).map(fixed);
+      if (lo === null || hi === null) throw new Error(`Unsupported: a bound of limit() in '${text}' is no fixed number, and simulators differ where the lower one is above the upper: write min(max(x, lower), upper)`);
+      if (lo > hi) throw new Error(`Unsupported: limit() in '${text}' has its lower bound ${lo} above its upper bound ${hi}, where simulators differ`);
+      return {op: 'min', args: [{op: 'max', args: [args[0], lo]}, hi]};
+    }
+    if (v === 'limit' && args.length === 2) throw new Error(`Unsupported: limit() with 2 arguments in '${text}' is a random number in ngspice and is not defined elsewhere`);
     if (v === 'ternary_fcn' && args.length === 3) return {op: '?', args};
     if (v === 'pwr' && args.length === 2) {
       const size = {op: '^', args: [{op: 'abs', args: [args[0]]}, args[1]]};
@@ -103,6 +115,19 @@ export function parse(text, names = {}, constant = false) {
 
 // Every probe {kind: 'v' or 'i', a, b} that the expression reads.
 export const probes = e => (typeof e === 'number' ? [] : e.op === 'probe' ? [e] : (e.args ?? []).flatMap(probes));
+
+const reads = e => typeof e !== 'number' && (e.op === 'probe' || e.op === 'time' || e.args.some(reads));
+// The value of an expression that reads nothing, else null.
+const fixed = e => {
+  if (reads(e)) return null;
+  try { return evaluate(e, () => NaN, NaN)[0]; } catch (err) { if (err instanceof RangeError) return null; throw err; }
+};
+// Whether e is true or false alike where any number but 0 is true (ngspice) and where one above 0.5 is (LTspice).
+const boolean = e => {
+  if (!reads(e)) { const v = fixed(e); return v !== null && (v === 0 || v > 0.5); }
+  if (['&&', '||', '!'].includes(e.op)) return e.args.every(boolean);
+  return ['==', '!=', '<>', '<', '>', '<=', '>='].includes(e.op) || (e.op === '?' && e.args.slice(1).every(boolean));
+};
 
 const NONE = new Map();
 const mix = (a, da, b, db) => {

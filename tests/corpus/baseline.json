@@ -56,8 +56,8 @@
   "browser": "ok"
  },
  "learning-ngspice/01-amp-op-inversor": {
-  "python": "refused",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "learning-ngspice/01-dac-adc-sample-hold": {
   "python": "wrong",

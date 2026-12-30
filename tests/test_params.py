@@ -24,6 +24,12 @@ RUNS = {
     "in a B source": ".param a=-2 g=3m\nV1 a 0 3\nR9 a 0 1k\nB1 b 0 V={a}*V(a)+{a*3}\nR1 b 0 1\nB2 c 0 V=3-a^2\nR2 c 0 1\nG1 d 0 VALUE={g*v(a)}\nR3 d 0 1\nE1 e 0 POLY(1) a 0 {a} {a*2}\nR4 e 0 1\n.op",
     "functions of a B source": "V1 a 0 -2.6\nV2 b 0 .4\n" + "\n".join(f"B{i} o{i} 0 V={e}\nR{i} o{i} 0 1k" for i, e in enumerate(
         "pwr(v(a),3) pwr(v(a),2) nint(v(a)) floor(v(a)) ceil(v(a)) ternary_fcn(v(a)>0,1,2) asin(v(b)) acos(v(b)) asinh(v(a)) atanh(v(b))".split())) + "\n.op\n.dc V2 -.5 .5 .1",
+    # In a .dc sweep ngspice's time is the value swept, so it is compared with 9.
+    "if and limit": ".param a=4 on=1\n" + "\n".join(f"V{i} n{i} 0 {{{e}}}" for i, e in enumerate(
+        "limit(5,1,3) limit(0,1,3) limit(2,1,3) limit(1-5,-2,-1) limit(a,a,a) if(a>3,5,6) if(a<3,5,6) if(on,5,6) if(0,5,6) if(!on,a-1,a-2)*2 if(a>3&&a<5,if(a==4,7,8),9) IF(a>3||0,1,2)".split()))
+        + "\nVs s 0 SIN(0 3 1k)\n" + "\n".join(f"B{i} o{i} 0 V={e}\nR{i} o{i} 0 1k" for i, e in enumerate(
+        "limit(v(s),-1,2) 1-limit(v(s)-1,-a/2,on) if(v(s)>1,1,v(s)) if(v(s)>1&&time<9,2-v(s),v(s))*2 LIMIT(IF(v(s)<0,v(s)/2,v(s)),-1,1)".split()))
+        + "\n.op\n.dc Vs -3.03 3 .1\n.tran 10u 1m",
     "a subcircuit's own": CELL + "X1 b S\n.op",
     "one of them given": CELL + "X1 b S R=2k\n.op",
     "the other given": CELL + "X1 b S K = 5k\n.op",
@@ -50,9 +56,11 @@ def test_against_ngspice(what):
 BASE = "V1 a 0 1\nR1 a b 1k\n"
 REFUSED = [
     ("R2 b 0 {nosuch}", "nosuch"), ("R2 b 0 {1/0}", "1/0"), ("R2 b 0 {sqrt(-1)}", "sqrt"), ("R2 b 0 {v(a)}", "v(a)"), ("R2 b 0 {time}", "time"), ("R2 b 0 {2 3}", "2 3"), ("R2 b 0 {1", "close"), ("R2 b 0 {1}k", "}k"),
-    ("R2 b 0 {agauss(1,1,1)}", "agauss"), ("R2 b 0 {limit(5,1,3)}", "limit"),
-    # PSpice's: without ngbehavior=psa, ngspice has no if(), and its limit() is 0 in a B source.
-    ("B2 b 0 V=limit(v(a),0,1)", "limit"), ("B2 b 0 V=if(v(a)>0,5,6)", "if()"), (".param a={b} b={a}\nR2 b 0 1", "itself"), (".param a={nosuch}\nR2 b 0 1", "nosuch"), (".param 5\nR2 b 0 1", ".param"),
+    ("R2 b 0 {agauss(1,1,1)}", "agauss"), ("R2 b 0 {limit(5,1)}", "random"), ("B2 b 0 V=limit(v(a),1)", "random"),
+    # Where LTspice and PSpice differ: 1 is below both bounds, and LTspice calls only what is above 0.5 true.
+    ("R2 b 0 {limit(1,3,2)}", "above"), ("B2 b 0 V=limit(v(a),3,2)", "above"), ("B2 b 0 V=limit(v(a),0,v(a))", "fixed"), ("B2 b 0 V=limit(v(a),0,time)", "fixed"),
+    ("B2 b 0 V=if(v(a),5,6)", "comparison"), ("B2 b 0 V=if(v(a) && v(a)>1,5,6)", "comparison"), ("R2 b 0 {if(0.3,5,6)}", "comparison"), ("R2 b 0 {if(-1,5,6)}", "comparison"), ("R2 b 0 {if(1,2)}", "if()"),
+    (".param a={b} b={a}\nR2 b 0 1", "itself"), (".param a={nosuch}\nR2 b 0 1", "nosuch"), (".param 5\nR2 b 0 1", ".param"),
     (".param a=1 b = a + 1\nR2 b 0 1", "brackets"), (".param f(x)={x}\nR2 b 0 1", ".param"), (".func f(x) {x}\nR2 b 0 1", ".func"), (".subckt S p R=1k\nR1 p 0 {R}\n.ends\nX1 b S W=2k", "w"), (".subckt S p\nR1 p 0 {W}\n.ends\nX1 b S", "W"),
     (".subckt S p\nR1 p 0 1k\n.ends\n.subckt S p\nR1 p 0 2k\n.ends\nX1 b S", "twice"), (".ends\nR2 b 0 1", ".ends"), (".subckt S p\nR2 b 0 1", ".ends"), ("X1 b S", "'s'"),
 ]
