@@ -179,11 +179,11 @@ LOOSE = re.compile(r"\b(reltol|abstol|vntol|trtol|chgtol|pivtol|pivrel|itl\d|tem
 def oracle(deck: str, refine: int) -> dict[str, dict[str, np.ndarray]]:
     """The deck's own temperature, start time, step limit and UIC, with tight tolerances and at least `refine` steps to a tstep."""
     lines, temp, tnom = deck.split("\n"), 27.0, 27.0
-    for m in re.finditer(r"^\.(?:temp\s+(\S+)|options?\b.*)", deck, flags=re.I | re.M):
-        if m[1]:
-            temp = ospice.parse_val(m[1])
+    for m in re.finditer(r"^\.options?\b.*", deck, flags=re.I | re.M):
         for key, val in re.findall(r"\b(temp|tnom)\s*=\s*(\S+)", m[0], flags=re.I):
             temp, tnom = (ospice.parse_val(val), tnom) if key.lower() == "temp" else (temp, ospice.parse_val(val))
+    for m in re.finditer(r"^\.temp\s+(\S+)", deck, flags=re.I | re.M):        # it beats .options temp, in either order
+        temp = ospice.parse_val(m[1])
     scale = (ngspice_oracle.matched_temp_c(ospice.VT_NOM) + 273.15) / 300.15
     matched = lambda c: (c + 273.15) * scale - 273.15
     tran = re.search(r"^\.tran\b", deck, flags=re.I | re.M)

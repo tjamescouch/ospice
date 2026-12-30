@@ -16,7 +16,7 @@ zero-backend browser instrument combining a bidirectional IEEE schematic editor,
 - preview operating-point telemetry (`DC`, `dV`, `I`, `P`, `gm`, `Vpp`) and highlight live phosphor traces on pointer hover or keyboard `Tab` focus without toolbar mode switches
 - solo-probe or multi-probe (`Shift+Click`) nodes and differential component voltages directly on the `10 x 8` CRT graticule
 - render Bode magnitude and phase plots, FFT harmonic spectra, X-Y Lissajous phase portraits, `.optimize` convergence curves, `.mc` yield clouds and histograms, and `.digital` logic lanes
-- encode and restore full circuit decks via shareable `#deck=` URL fragments
+- encode and restore full circuit decks via shareable `#deck=` URL fragments, and show every name, value and message that comes from a deck as text, never as markup
 
 ## interfaces
 

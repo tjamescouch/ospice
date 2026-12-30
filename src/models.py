@@ -269,6 +269,11 @@ def passive(extra: dict[str, float], temp: float, tnom: float) -> float:
     return 1.0 + extra.get("tc1", 0.0) * d + extra.get("tc2", 0.0) * d * d
 
 
+def ohms(r: float) -> float:
+    """What a resistor's value divides by: never zero, and of the sign it was given."""
+    return r if abs(r) >= 1e-15 else -1e-15 if r < 0.0 else 1e-15
+
+
 # Series resistances of each device: (parameter, node it splits, name of the internal node).
 SERIES = {"D": (("rs", 0, "anode"),), "Q": (("rc", 0, "collector"), ("rb", 1, "base"), ("re", 2, "emitter")),
           "M": (("rd", 0, "drain"), ("rs", 2, "source")), "J": (("rd", 0, "drain"), ("rs", 2, "source"))}

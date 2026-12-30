@@ -41,6 +41,10 @@ RUNS = {
     "sweep a resistor at voltages": DIODE + ".dc R1 500 2k 500 V1 1 5 2",
     "sweep the temperature, then go on": DIODE + ".dc temp 0 100 25\n.op",
     "a title that looks like a part": None,
+    "a negative resistor": "V1 a 0 SIN(1 1 1k) AC 1\nR1 a b 1k\nR2 b 0 -3k TC1=1m\nR3 b 0 9k M=-2\nC1 b 0 .1u\n.temp 60\n.op\n.dc V1 -1 1 .5\n.ac dec 5 10 100k\n.tran 10u 2m",
+    "sweep a resistor through zero": "V1 a 0 1\nR1 a b 1k\nR2 b 0 5\n.op\n.dc R2 -3k 3k 1500",
+    ".temp before .options temp": DIODE + ".temp 80\n.options temp=27\n.op",
+    ".temp after .options temp": DIODE + ".options temp=27\n.temp 80\n.op",
     "gmin": "V1 a 0 -5\nR1 a b 10meg\nD1 b 0 DM\n.model DM D(IS=1e-15)\n.options gmin=1e-9\n.op",
     "names ngspice knows by two spellings": "V1 a 0 2\nR1 a b 1k\nQ1 b b 0 QM\n.model QM NPN(IS=1e-15 PE=.8 ME=.4 CJE=2p PC=.6 MC=.4 CJC=1p CSUB=1p PS=.6 MS=.4)\nM1 b b 0 0 MM\n.model MM NMOS(U0=500 TOX=50n VTO=.6)\n"
         "D1 b 0 DM\n.model DM D(CJ=1p IK=1m VB=4 IB=1m)\nV2 a c AC 1\nR2 c b 1k\n.op\n.ac dec 3 1meg 10g",
@@ -98,7 +102,7 @@ REFUSED = [
     ("K1 L1 L2 .9", "l1"), ("L1 b 0 1u\nK1 L1 L9 .9", "l9"), ("L1 b 0 1u\nL2 c 0 1u\nK1 L1 L2 .9 3", "3"), ("L1 b 0 1u\nL2 c 0 1u\nK1 L1 L2 1.5", "1.5"),
     ("E1 c 0 TABLE {v(a)}=(0,0) (1,1)\nR3 c 0 1", "TABLE"), ("E1 c 0 LAPLACE {v(a)} {1/s}\nR3 c 0 1", "LAPLACE"), ("E1 c 0 a 0 2 TC1=1\nR3 c 0 1", "TC1"), ("G1 c 0 a 0 2 M=2\nR3 c 0 1", "M=2"),
     ("F1 c 0 V1 2 M=2\nR3 c 0 1", "M=2"), ("E1 c 0 POLY(2) a 0 1 2\nR3 c 0 1", "POLY"), ("E1 c 0 POLY(1) a 0 2\nR3 c 0 1", "POLY"), (".ac dec 5 10 1", "rise"), (".ac dec 5 0 10", "above zero"), ("E1 c 0 a", "incomplete"), ("X1", "incomplete"), ("E1 c 0 VALUE=\nR3 c 0 1", "VALUE"),
-    ("R3 b 0 1k ac=2k", "ac=2k"), ("R3 b 0 1k noisy=0", "noisy=0"), (".tran 1u 2u\n.tran 1u 4u", "second .tran"), (".dc V1 0 1 .1\n.dc V1 0 2 .1", "second .dc"), (".ac dec 5 1 10\n.ac dec 5 1 10", "second .ac"),
+    ("R3 b 0 -9k\n.noise v(b) V1 dec 5 1 10", "negative resistor r3"), ("R3 b 0 1k ac=2k", "ac=2k"), ("R3 b 0 1k noisy=0", "noisy=0"), (".tran 1u 2u\n.tran 1u 4u", "second .tran"), (".dc V1 0 1 .1\n.dc V1 0 2 .1", "second .dc"), (".ac dec 5 1 10\n.ac dec 5 1 10", "second .ac"),
     (".noise v(b) V1 dec 5 1 10\n.noise v(a) V1 dec 5 1 10", "second .noise"), (".sens v(a)\n.sens v(b)", "second .sens"), (".end\nR3 b 0 1k", "after .end: R3"),
     ("R1 a 0 5", "r1"), ("D1 b 0 DM\n.model DM D(BFF=1)", "BFF"), ("Q1 b b 0 QM\n.model QM NPN(TBF1=1m)", "TBF1"), ("J1 b 0 0 JM\n.model JM NJF(VTOTC=1m)", "VTOTC"),
     ("M1 b b 0 0 MM\n.model MM NMOS(THETA=.1)", "THETA"), ("S1 b 0 a 0 SM\n.model SM SW(VON=1)", "VON"), ("D1 b 0 DM\n.model DM D(IS=1n junk)", "junk"),
@@ -110,6 +114,14 @@ def test_refused_by_name(card, names):
     for engine, command in corpus.ENGINES.items():
         status, detail, _ = corpus.engine(command, f"* refused\n{BASE}{card}\n.op\n.end\n")
         assert status == "refused" and names.lower() in detail.lower(), (engine, status, detail)
+
+
+def test_a_negative_resistor_by_hand():
+    """1 V over 1k and -3k: 1.5 V in between. A size near zero keeps its sign, and a circuit that has one still has its other results."""
+    for name, command in corpus.ENGINES.items():
+        status, detail, ours = corpus.engine(command, f"* by hand\nV1 a 0 1\nR1 a b 1k\nR2 b 0 -3k\nI1 0 c 1\nR3 c 0 -1e-20\n.op\n.sens v(b)\n.end\n")
+        assert status == "ok", (name, detail)
+        assert abs(ours["op"][1]["v(b)"][0] - 1.5) < 1e-9 and -1e-14 < ours["op"][1]["v(c)"][0] < 0, name
 
 
 def test_a_refusal_gives_the_line():
