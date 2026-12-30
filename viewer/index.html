@@ -835,6 +835,13 @@ function drawCurrentView() {
   if (scopeScaleReadout) scopeScaleReadout.style.display = viewMode === 'mc' ? 'none' : '';
   if (scopeTrigBadge) scopeTrigBadge.style.display = (viewMode === 'wave' && p.kind === 'tran') ? '' : 'none';
 
+  if ((p.kind === 'noise' || p.kind === 'sens') && viewMode !== 'sens') {     // no time or sweep to draw against
+    readoutEl.textContent = `The deck's last analysis is .${p.kind}.\nIts result is under NOISE & SENS.`;
+    if (scopeScaleReadout) scopeScaleReadout.textContent = '';
+    lastScopeGeom = null;
+    return;
+  }
+
   // ---- View 1: FFT Harmonic Spectrum ----
   if (viewMode === 'fft') {
     if (p.kind !== 'tran') {
