@@ -746,6 +746,7 @@ def _parse_deck(text: str, where: _Where) -> Deck:
     nodeset: dict[str, float] = {}
     options: dict[str, str] = {}
     temps: dict[str, float] = {}
+    temp_card: dict[str, float] = {}         # .temp beats .options temp, in either order
     left_out: list[str] = []
     tran: dict[str, Any] = {}
     everywhere: set[str] = set()
@@ -845,7 +846,7 @@ def _parse_deck(text: str, where: _Where) -> Deck:
             elif cmd == ".temp":
                 if len(toks) != 2:
                     raise ValueError(f"Unsupported .temp with several temperatures: {line}")
-                temps["temp"] = parse_val(toks[1], params)
+                temp_card["temp"] = parse_val(toks[1], params)
             elif cmd == ".global":
                 everywhere.update(map(_norm_node, toks[1:]))
             elif cmd in (".optimize", ".optimise"):
@@ -924,7 +925,7 @@ def _parse_deck(text: str, where: _Where) -> Deck:
     if not analyses:
         analyses.append(("op", ()))
     return Deck(title=title, elements=elements, models=models, analyses=analyses, params=params, ic=ic, options=options, optimize=optimize,
-                nodeset=nodeset, tran=tran, left_out=left_out, **{k: v if k == "gmin" else v + cards.ZERO_C for k, v in temps.items()})
+                nodeset=nodeset, tran=tran, left_out=left_out, **{k: v if k == "gmin" else v + cards.ZERO_C for k, v in {**temps, **temp_card}.items()})
 
 
 # ---- 3. Modified Nodal Analysis (MNA) Solver + Adjoint Sensitivity & Noise --------------------------------------
@@ -1298,7 +1299,10 @@ class MNACircuit:
         at = lambda n: self.node_idx.get(n, -1)
         for el in self.deck.elements:
             if el.kind == "R":
-                si = 4.0 * BOLTZMANN_K * self._temp(el) / max(1e-15, self._value(el))
+                r = cards.ohms(self._value(el))
+                if r < 0.0:              # ngspice takes its noise off that of the others
+                    raise ValueError(f"Unsupported .noise with the negative resistor {el.name}: there is no noise model for one")
+                si = 4.0 * BOLTZMANN_K * self._temp(el) / r
                 noise_sources.append((at(el.nodes[0]), at(el.nodes[1]), si, 0.0, 1.0))
             elif el.kind == "D":
                 id_dc = abs(self._diode_at(el, x_op)[0])

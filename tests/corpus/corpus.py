@@ -38,6 +38,7 @@ import ospice
 ENGINES = {"python": [sys.executable, str(HERE / "run_python.py")], "browser": ["node", str(ROOT / "tests" / "run_deck.mjs")]}
 REL, FLOOR, TRAN_REL = 1e-6, 1e-9, 5e-3         # test_ngspice.py's limits
 STRAY = 1e-15    # farads from every node to ground, to judge an operating point's stability with
+LAG = 1e-15      # seconds that a voltage source takes to follow what sets it, for the same
 SECONDS = 120     # ends a hang; a slow machine needs twice the time of a fast one for the same steps
 ANALYSES = ("op", "dc", "ac", "tran", "noise")
 # ok        every node voltage and source current is within the limits, if need be from another operating point: at_rest
@@ -186,11 +187,11 @@ FOREIGN = {"if": ".func if(c,a,b) {ternary_fcn(c,a,b)}", "limit": ".func limit(x
 def oracle(deck: str, refine: int) -> dict[str, dict[str, np.ndarray]]:
     """The deck's own temperature, start time, step limit and UIC, with tight tolerances and at least `refine` steps to a tstep."""
     lines, temp, tnom = deck.split("\n"), 27.0, 27.0
-    for m in re.finditer(r"^\.(?:temp\s+(\S+)|options?\b.*)", deck, flags=re.I | re.M):
-        if m[1]:
-            temp = ospice.parse_val(m[1])
+    for m in re.finditer(r"^\.options?\b.*", deck, flags=re.I | re.M):
         for key, val in re.findall(r"\b(temp|tnom)\s*=\s*(\S+)", m[0], flags=re.I):
             temp, tnom = (ospice.parse_val(val), tnom) if key.lower() == "temp" else (temp, ospice.parse_val(val))
+    for m in re.finditer(r"^\.temp\s+(\S+)", deck, flags=re.I | re.M):        # it beats .options temp, in either order
+        temp = ospice.parse_val(m[1])
     scale = (ngspice_oracle.matched_temp_c(ospice.VT_NOM) + 273.15) / 300.15
     matched = lambda c: (c + 273.15) * scale - 273.15
     tran = re.search(r"^\.tran\b", deck, flags=re.I | re.M)
@@ -227,19 +228,28 @@ def oracle(deck: str, refine: int) -> dict[str, dict[str, np.ndarray]]:
         raise CorpusError(f"ngspice gave no usable {sorted(want - set(plots)) or 'numbers'}: {' '.join(log.split())[-600:]}")
     if not any(our_name(k) for kind in want - {"noise"} for k in plots[kind]) and want != {"noise"}:
         raise CorpusError("it has no node to compare")
-    return {k: plots[k] for k in want}
+    # ngspice makes a B source be1 of an E1 with an expression. Its current is dropped, unless the deck has a be1 itself.
+    own = {m.lower() for m in re.findall(r"^\s*(b[eg]\S*)", deck, flags=re.M | re.I)}
+    made = lambda name: (m := re.fullmatch(r"i\((?:b\.(?:.+\.)?)?(b[eg][^.]*)\)", name)) and m[1] not in own
+    return {k: {n: v for n, v in plots[k].items() if not made(n)} for k in want}
 
 
 # ---- Comparing
 
 def our_name(vector: str) -> str | None:
-    """ngspice's v(x1.x2.n) is v(1_2_n) here. None for what ospice has no word for: the node e1_int1 that ngspice
-    puts inside VALUE=, and i(@r1[i]), a part's current that .save asks for."""
+    """ngspice's v(x1.x2.n) is v(1_2_n) here, and its i(v.x1.x2.v3) is i(v1_2_3). None for what ospice has no word for: the
+    node e1_int1 that ngspice puts inside VALUE=, and i(@r1[i]), a part's current that .save asks for."""
     m = re.fullmatch(r"([vi])\((?:a\$poly\$)?(.+)\)", vector)       # i(a$poly$e1) is the current of a POLY source e1
-    if not m or re.search("[#@]", m[2]) or re.search(r"(^|\.)[eg]\w*_int\d+$", m[2]) or m[2].endswith("-sweep") or (m[1] == "i" and "." in m[2]):
+    if not m or re.search("[#@]", m[2]) or re.search(r"(^|\.)[eg]\w*_int\d+$", m[2]) or m[2].endswith("-sweep"):
         return None
     *inside, last = m[2].split(".")
-    return f"{m[1]}({''.join(f'{x[1:]}_' for x in inside)}{last})" if all(x.startswith("x") for x in inside) else None
+    lead = ""
+    if m[1] == "i" and inside:
+        lead, inside = inside[0], inside[1:]
+        if not last.startswith(lead):
+            return None
+        last = last[len(lead):]
+    return f"{m[1]}({lead}{''.join(f'{x[1:]}_' for x in inside)}{last})" if all(x.startswith("x") for x in inside) else None
 
 
 def gaps(kind: str, x, traces: dict, ref: dict) -> list[tuple[float, str]]:
@@ -256,8 +266,6 @@ def gaps(kind: str, x, traces: dict, ref: dict) -> list[tuple[float, str]]:
     for name, theirs in pairs:
         r = ref[theirs]
         if name not in traces:
-            if re.match(r"i\(b[eg]", name):  # the B source that ngspice makes of an E or G with an expression; the deck has none
-                continue
             return [(np.inf, f".{kind}: no {name}")]
         v = np.asarray(traces[name])
         if kind == "tran":
@@ -331,27 +339,34 @@ def growing(G: np.ndarray, C: np.ndarray) -> int | None:
     """How many solutions of C x' = -G x grow: the zeros of det(G + s C) with a positive real part. None if that cannot be told.
 
     Along s = jw each zero on the left turns the determinant by +90 degrees and each on the right by -90, whatever their
-    sizes, where eigenvalues of G^-1 C lose a fast mode in the rounding of a slow one.
+    sizes, where eigenvalues of G^-1 C lose a fast mode in the rounding of a slow one. The determinant's relative slope is
+    the sum of 1 / (jw - zero), so a step that is short beside its inverse at both ends has no zero next to it to miss.
     """
-    w, turned = [0.0, *np.logspace(-12, 21, 34)], 0.0
-    det = lambda w: np.linalg.slogdet(G + 1j * w * C)
-    marks = [(a, det(a)) for a in w]
-    top = marks[-1][1][1] - marks[-2][1][1]
-    degree = round(top / np.log(10.0))
-    if not abs(top / np.log(10.0) - degree) < 1e-3:
-        return None
-    todo = list(zip(marks, marks[1:]))[::-1]
-    while todo:
-        (a, da), (b, db) = todo.pop()
-        turn = float(np.angle(db[0] / da[0]))
-        if abs(turn) < 0.3 and b <= 1.3 * a or b <= 1e-12:
-            turned += turn
-        elif b <= a * (1 + 1e-9):                   # a zero on the axis itself
+    w, turned = [0.0, *np.logspace(-12, 24, 37)], 0.0
+
+    def look(w):
+        M = G + 1j * w * C
+        return w, np.linalg.slogdet(M), abs(np.trace(np.linalg.solve(M, C)))
+
+    try:
+        marks = [look(a) for a in w]
+        top = marks[-1][1][1] - marks[-2][1][1]
+        degree = round(top / np.log(10.0))
+        if not abs(top / np.log(10.0) - degree) < 1e-3:
             return None
-        else:
-            mid = np.sqrt(a * b)
-            m = (mid, det(mid))
-            todo += [(m, (b, db)), ((a, da), m)]
+        todo = list(zip(marks, marks[1:]))[::-1]
+        while todo:
+            m, n = todo.pop()
+            (a, da, sa), (b, db, sb) = m, n
+            if max(sa, sb) * (b - a) < 0.5 or b <= 1e-12:
+                turned += float(np.angle(db[0] / da[0]))
+            elif b <= a * (1 + 1e-12):              # a zero on the axis itself
+                return None
+            else:
+                mid = look(np.sqrt(a * b))
+                todo += [(mid, n), (m, mid)]
+    except np.linalg.LinAlgError:
+        return None
     return round((degree - turned / (np.pi / 2)) / 2)
 
 
@@ -375,6 +390,11 @@ def at_rest(deck: str, values: dict[str, float], points: list[dict[str, float]])
     C = circuit.equations.capacitance(x)
     nodes = np.arange(circuit.n_nodes)
     C[nodes, nodes] += STRAY                        # else a loop without a capacitor has no direction to leave in
+    for el in circuit.branch_elems:                 # nor one through ideal sources alone: each follows its value a little late
+        if el.kind != "L":
+            for n, sign in zip(el.nodes[:2], (1.0, -1.0)):
+                if n != "0":
+                    C[circuit.branch_idx[el.name], circuit.node_idx[n]] += sign * LAG
     away = growing(G, C)
     return "" if away == 0 else "its stability cannot be told" if away is None else f"an unstable operating point: {away} of its modes grow"
 

@@ -14,6 +14,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+import models as cards
+
 NO_BREAKDOWN = (100.0, 0.0, 0.0)  # bv, ibv, hasBv for diode_i_z
 # What each law of sel/devices.sel returns, as (output, [(output, k), ...]): a current or charge, and its
 # slopes by the k-th control voltage. First the currents, then the charges.
@@ -139,7 +141,7 @@ class Equations:
             flow(a, b, bi, n, 1.0)
             flow(bi, n, a, b, 1.0)
         if k == "R":
-            flow(a, b, a, b, 1.0 / max(1e-15, ckt._value(el)))
+            flow(a, b, a, b, 1.0 / cards.ohms(ckt._value(el)))
         elif k == "S":
             self.switches.append((len(self.flows), el))
             flow(a, b, a, b, 0.0)

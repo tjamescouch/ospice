@@ -49,8 +49,9 @@ function fmtShort(v, unit = '') {
   return v.toExponential(1) + unit;
 }
 
-function escHtml(s) {
-  return String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+// Any text from a deck that goes into innerHTML: a link can carry the deck, so its names are never markup.
+export function escHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 }
 
 function drawTwoTermSymbol(g, kind, isZener, isCoupled, waveKind, fourPins = false) {

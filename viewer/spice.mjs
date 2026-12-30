@@ -19,6 +19,8 @@ const DRIFT = 1e-5; // worst allowed nodal KCL imbalance, in amperes
 const STALE = 3; // Newton steps in a row that are no smaller than one before them: the rest is rounding
 const NO_BREAKDOWN = [100, 0, 0]; // bv, ibv, hasBv for diode_i_z
 const GMIN_DEFAULT = 1e-12;
+// What a resistor's value divides by: never zero, and of the sign it was given.
+const ohms = r => (Math.abs(r) >= 1e-15 ? r : r < 0 ? -1e-15 : 1e-15);
 const SUFFIX = {
   meg: 1e6, mil: 25.4e-6, t: 1e12, g: 1e9, k: 1e3,
   m: 1e-3, u: 1e-6, n: 1e-9, p: 1e-12, f: 1e-15,
@@ -387,7 +389,7 @@ export function parseDeck(text) {
     else joined.push(new Line(line, idx + 1));
   }
   const models = {}, analyses = [], ic = {}, options = {}, subckts = Object.create(null), topLines = [];
-  const nodeset = {}, temps = {}, everywhere = new Set();
+  const nodeset = {}, temps = {}, tempCard = {}, everywhere = new Set();
   let tran = {};
   let optimize = null, mc = null;
   // A model's name in the deck and its own: a subcircuit's has the instance before it if there is another of that name.
@@ -454,7 +456,7 @@ export function parseDeck(text) {
         for (const m of line.matchAll(pair)) { (cmd === '.ic' ? ic : nodeset)[inside(m[1])] = parseVal(m[2], params); named.push([line, inside(m[1])]); }
       } else if (cmd === '.temp') {
         if (toks.length !== 2) throw new Error(`Unsupported .temp with several temperatures: ${line}`);
-        temps.temp = parseVal(toks[1], params);
+        tempCard.temp = parseVal(toks[1], params);         // it beats .options temp, in either order
       } else if (cmd === '.global') toks.slice(1).forEach(n => everywhere.add(normNode(n)));
       else if (cmd === '.optimize' || cmd === '.optimise') {
         const more = parseOptimize(line, tok => parseVal(tok, params), normNode);
@@ -555,6 +557,7 @@ export function parseDeck(text) {
   for (const {node, source, series, x, rout} of digital?.d2a ?? []) elements.push({kind: 'V', name: source, nodes: [`${node}#drive`, '0'], val: x, dc: x, acMag: 0, acPhase: 0, wave: null}, {kind: 'R', name: series, nodes: [`${node}#drive`, node], val: rout});
   if (digital && (optimize || mc)) throw new Error('.optimize and .mc do not run with .digital');
   if (!analyses.length) analyses.push({kind: 'op', args: []});
+  Object.assign(temps, tempCard);
   const [temp, tnom] = ['temp', 'tnom'].map(k => (k in temps ? temps[k] + cards.ZERO_C : TEMP_K));
   return {title, nodeset, temp, tnom, gmin: temps.gmin ?? GMIN_DEFAULT, tran, elements, topElements, subckts, models, analyses, params, ic, options, optimize, mc, digital};
 }
@@ -875,7 +878,7 @@ export function circuit(deck, gmin = deck.gmin ?? GMIN_DEFAULT, {only = null} = 
     for (let e = 0; e < stamped.length; e++) {
       const el = stamped[e], k = el.kind, p = stampedAt[e], i1 = p[0], i2 = p[1];
       if (k === 'R') {
-        const g = 1 / Math.max(1e-15, valueOf(el));
+        const g = 1 / ohms(valueOf(el));
         addI(i1, i2, g * (vNode(x, i1) - vNode(x, i2)));
         stampG(i1, i2, g);
       } else if (k === 'I') {
@@ -1264,7 +1267,7 @@ export function circuit(deck, gmin = deck.gmin ?? GMIN_DEFAULT, {only = null} = 
     const devInfo = {};
     for (const el of deck.elements) {
       if (el.kind === 'R') {
-        const dv = vNode(x, at(el)[0]) - vNode(x, at(el)[1]), cur = dv / Math.max(1e-15, valueOf(el));
+        const dv = vNode(x, at(el)[0]) - vNode(x, at(el)[1]), cur = dv / ohms(valueOf(el));
         devInfo[el.name] = {kind: 'R', v: dv, i: cur, p: dv * cur};
       } else if (el.kind === 'D') {
         const vd = vNode(x, at(el)[0]) - vNode(x, at(el)[1]), [id, gd] = diodeAt(el, x);
@@ -1377,8 +1380,11 @@ export function circuit(deck, gmin = deck.gmin ?? GMIN_DEFAULT, {only = null} = 
     return {kind: 'sens', outNode, vOut: xOp[outI], items};
   }
 
-  function computeNoise(xOp, Jdc, outNode, vinName, sk, pts, fstart, fstop) {
+  function computeNoise(xOp, Jdc, outNode, vinName, sk, pts, fstart, fstop, asked = true) {
     if (!(outNode in nodeIdx)) return null;
+    const below = deck.elements.find(el => el.kind === 'R' && ohms(valueOf(el)) < 0);          // ngspice takes its noise off that of the others
+    if (below && !asked) return null;
+    if (below) throw new Error(`Unsupported .noise with the negative resistor ${below.name}: there is no noise model for one`);
     const {Cac} = buildAcReactive(xOp);
     const freq = freqGrid(sk, pts, fstart, fstop), nTot = freq.length;
     const outI = nodeIdx[outNode], eR = new Float64Array(dim), eI = new Float64Array(dim);
@@ -1388,7 +1394,7 @@ export function circuit(deck, gmin = deck.gmin ?? GMIN_DEFAULT, {only = null} = 
     const sources = [];
     for (const el of deck.elements) {
       const i1 = at(el)?.[0] ?? -1, i2 = at(el)?.[1] ?? -1;
-      if (el.kind === 'R') sources.push([i1, i2, (4 * BOLTZMANN_K * tempOf(el)) / Math.max(1e-15, valueOf(el)), 0, 1]);
+      if (el.kind === 'R') sources.push([i1, i2, (4 * BOLTZMANN_K * tempOf(el)) / ohms(valueOf(el)), 0, 1]);
       else if (el.kind === 'D') {
         const id = Math.abs(diodeAt(el, xOp)[0]);
         sources.push([i1, i2, 2 * Q_ELEM * id, ...flicker(el, id)]);
@@ -1472,7 +1478,7 @@ export function circuit(deck, gmin = deck.gmin ?? GMIN_DEFAULT, {only = null} = 
     results.op = {kind: 'op', values: packPoint(opBase.x), devices: inspectDevices(opBase.x), worstKcl: opBase.kclErr, iterations: opBase.it};
     if (defaultOutNode) {
       // Only the workbench's noise and sensitivity tab reads these, so they are worked out when it does.
-      const auto = memo(k => k === 'sens' ? computeSens(opBase.x, JdcBase, defaultOutNode) : computeNoise(opBase.x, JdcBase, defaultOutNode, defaultVin, 'dec', 20, 10, 1e6));
+      const auto = memo(k => k === 'sens' ? computeSens(opBase.x, JdcBase, defaultOutNode) : computeNoise(opBase.x, JdcBase, defaultOutNode, defaultVin, 'dec', 20, 10, 1e6, false));
       Object.defineProperties(results, {autoSens: {get: () => auto('sens')}, autoNoise: {get: () => auto('noise')}});
     }
 

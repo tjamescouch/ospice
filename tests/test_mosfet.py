@@ -63,6 +63,32 @@ def test_strong_inversion_has_level_1s_temperature(engine, card, kind, sign):
     assert np.max(np.abs(np.asarray(ours) / ref - 1.0)) < 2e-3
 
 
+@both
+@pytest.mark.parametrize("temp", [-40, 85, 150])
+@pytest.mark.parametrize("kind,sign", [("NMOS", 1), ("PMOS", -1)])
+def test_body_effect_has_level_1s_temperature(engine, temp, kind, sign):
+    """With GAMMA the threshold also moves by GAMMA sqrt(PHI). What level 1 makes of the parameters at a temperature is read from
+    ngspice's currents, and LEVEL=44 given those as they are has to agree with LEVEL=44 that scales them itself."""
+    gamma, phi, vto, kp = 0.6, 0.7, 0.5, 2e-4
+
+    def deck(level, vto, kp, phi, tnom, vsb):
+        return (f"* body\nVd d 0 {sign * 5}\nVg g 0 {sign * 2}\nVb b 0 {-sign * vsb}\nM1 d g 0 b m W=10u L=1u\n.model m {kind}(LEVEL={level} VTO={sign * vto!r} KP={kp!r} GAMMA={gamma} PHI={phi!r})\n"
+                f".options temp={temp} tnom={tnom}\n.op\n.dc Vg {sign * 1.5} {sign * 3} {sign * 0.25}\n.end\n")
+
+    def threshold(vsb):          # level 1 in saturation: sqrt(-i(vd)) is a straight line in the gate voltage
+        slope, at0 = np.polyfit(np.arange(1.5, 3.01, 0.25), np.sqrt(np.abs(corpus.oracle(deck(1, vto, kp, phi, 27, vsb), 8)["dc"]["i(vd)"])), 1)
+        return -at0 / slope, 2 * slope ** 2 / 10
+
+    (vth, hot_kp), (v1, _) = threshold(0), threshold(1)
+    # v1 - vth = gamma (sqrt(p + 1) - sqrt(p)), so sqrt(p + 1) + sqrt(p) is its inverse
+    rise = (v1 - vth) / gamma
+    hot_phi = ((1 / rise - rise) / 2) ** 2
+    assert abs(hot_phi / phi - 1) > 0.02 and abs(vth - vto) > 0.02          # they do move
+    for vsb in (0, 1):
+        ours, spelt = (np.asarray(ENGINES[engine](d)["dc"][1]["i(vd)"]) for d in (deck(44, vto, kp, phi, 27, vsb), deck(44, float(vth), float(hot_kp), float(hot_phi), temp, vsb)))
+        assert np.max(np.abs(ours / spelt - 1)) < 1e-4          # 1e-5 is what reading them from the currents leaves
+
+
 def test_sixteen_capacitances_are_the_derivatives_of_four_charges_that_sum_to_zero():
     fns, rng, h = ospice.device_fns(), np.random.default_rng(3), 1e-5
     cox = ARGS_Q[4]
