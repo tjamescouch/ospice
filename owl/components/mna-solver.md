@@ -11,8 +11,8 @@ analog spice netlist parser and modified nodal analysis solver implemented with 
 ## capabilities
 
 - parse spice decks containing `R`, `C`, `L`, coupled `K` inductors, independent `V`/`I` sources (`DC`, `AC`, `SIN`, `PULSE`, `EXP`, `PWL`, `SFFM`), controlled `E`/`G`/`F`/`H` sources, `B` expression sources, `S`/`W` switches, `D`, `M`, `J`, `Q`, `.global` nodes, and nested `.subckt` / `X` hierarchies [partial: `EXP` and `SFFM` are not built, and are not refused either: the source silently becomes a constant]
-- take a deck's first line as its title, whatever it starts with, as `ngspice` does [not-implemented: a title that starts with an element letter is read as a part. `12` of the `24` external corpus decks that the browser refuses stop there; with the title set aside, `8` of them match `ngspice` in both engines]
-- accept `{expressions}` as values, and `.param` cards and parameters in subcircuits [not-implemented: refused, not ignored; `9` external corpus decks stop there, and `3` more once their titles are read]
+- take a deck's first line as its title, whatever it starts with, as `ngspice` does [not-implemented: a title that starts with an element letter is read as a part. `11` of the `24` external corpus decks that the browser refuses stop there; with the title set aside, `8` of them match `ngspice` in both engines]
+- accept `{expressions}` as values, and `.param` cards and parameters in subcircuits [not-implemented: refused, not ignored; `10` external corpus decks stop there, and `2` more once their titles are read]
 - accept a `.model` card whose brackets span lines without a `+`, and `VDMOS` and `LEVEL=3` transistors [not-implemented: `1` external corpus deck stops at each]
 - solve nonlinear `.op` operating points using damped Newton-Raphson with pn-junction voltage limiting, then source stepping, then `gmin` stepping; a solution is accepted when the worst nodal current error is below `1e-11 A` and the last step below `1e-10`, or `1e-9 A` and `1e-12`, and otherwise only if the error is below `1e-5 A` and the step below `1e-9` of the largest unknown
 - sweep 1d and 2d `.dc` transfer curves across independent sources
@@ -20,7 +20,7 @@ analog spice netlist parser and modified nodal analysis solver implemented with 
 - sweep small-signal `.ac` Bode and adjoint `.noise` transfer functions across parametric bias or temperature grids and extract complex loop-gain stability margins (`STB` return-ratio Bode/Nyquist) and periodic steady-state (`PSS` / `.pnoise`) oscillator phase noise directly from symbolic `.sel` Jacobians [not-implemented: single-bias `.ac` Bode and `.noise` sweeps are implemented; parametric `.ac`/`.noise` bias-temperature families, middlebrook/Tian `.stb` loop-probe analysis, and `.pss`/`.pnoise` harmonic balance are not yet built]
 - integrate `.tran` waveforms with Milne predictor-corrector local truncation error control at `1e-5` of each charge's or flux's scale, restarting at every source corner and switch flip, with selectable trapezoidal or second-order Gear (`.option method=gear`) stiff integration
 - compute `.sens` dc operating-point sensitivities with respect to device and model parameters via the transpose jacobian
-- solve a 500-node passive and mosfet mesh (`.op` plus 31-point `.ac`) in under `50 ms` in the browser engine using Markowitz sparse LU, best of `12` runs, checked on every push
+- solve a 500-node passive and mosfet mesh (`.op` plus 31-point `.ac`) in under `50 ms` using Markowitz sparse LU, best of `12` runs [partial: the browser engine only, checked on every push; python takes about `160 ms`]
 - solve the same mesh at 2,000 nodes in under `20 ms` [not-implemented: `139 ms` at best on an Apple-silicon mac, where 500 nodes take `18 ms`]
 - simulate lossless or lossy transmission lines (`T`, `O`), saturating magnetic cores, and `.pz` pole-zero extraction [not-implemented: `T` and `O` are refused by name; `.pz` is silently dropped]
 

@@ -31,5 +31,5 @@ depends on:
 ## invariants
 
 - `.optimize` respects declared parameter lower and upper bounds at every evaluation
-- float32 gpu `.mc` trials agree with the float64 engine within `2e-5` on `dc`, `1e-3 dB` on `ac_db`, `0.01` degrees on `ac_phase` and `pm`, `1e-4` relative on `ugf`, and `5e-3` on `tran`, on at least `90 %` of the trials of every device's test deck (voltages relative to the largest, or absolute below `1 V`)
+- every `.mc` trial that float32 settles agrees with the float64 engine within `2e-5` on `dc`, `1e-3 dB` on `ac_db`, `0.01` degrees on `ac_phase` and `pm`, `1e-4` relative on `ugf`, and `5e-3` on `tran` (voltages relative to the largest, or absolute below `1 V`), and more than `90 %` of the trials of every device's test deck settle
 - an op-amp compensated by `.optimize` measures within `0.1` degrees of its `65`-degree phase margin and `0.2 %` of its unity-gain frequency in `ngspice`; a synthesized 4th-order Chebyshev filter is within `1e-3 dB` of the ideal curve up to ten times its cutoff
