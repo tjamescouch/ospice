@@ -32,7 +32,7 @@
   "browser": "ok"
  },
  "buck-converter/buck-open-loop": {
-  "python": "timeout",
+  "python": "ok",
   "browser": "ok"
  },
  "circuit-lab/bjt-ce-amp": {
