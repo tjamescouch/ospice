@@ -168,7 +168,7 @@ def evolve(cfg: dict[str, Any], chunks: int):
 # ---- 2. SPICE Netlist & Subcircuit Parser -----------------------------------------------------------------------
 
 _SUFFIX = {
-    "t": 1e12, "g": 1e9, "meg": 1e6, "x": 1e6, "k": 1e3,
+    "t": 1e12, "g": 1e9, "meg": 1e6, "k": 1e3,
     "mil": 25.4e-6, "m": 1e-3, "u": 1e-6, "n": 1e-9, "p": 1e-12, "f": 1e-15,
 }
 _NUM_RE = re.compile(r"^([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)([a-zA-Z]*)$")
@@ -185,7 +185,7 @@ def parse_val(tok: str, params: dict[str, float] | None = None) -> float:
     suf = m.group(2).lower()
     if not suf:
         return val
-    for k in ("meg", "mil", "t", "g", "x", "k", "m", "u", "n", "p", "f"):
+    for k in ("meg", "mil", "t", "g", "k", "m", "u", "n", "p", "f"):
         if suf.startswith(k):
             return val * _SUFFIX[k]
     return val
@@ -340,7 +340,7 @@ WAVES = {"sin": (2, 6), "sine": (2, 6), "pulse": (2, 7), "pwl": (2, 1 << 30), "e
 def _parse_source_spec(rest: str, params: dict[str, float]) -> tuple[float, float, float, WaveformSpec | None]:
     dc, ac_mag, ac_ph, wave = None, 0.0, 0.0, None
     toks = [t for t in re.split(r"[\s,()]+", re.sub(r"\b(dc|ac)\s*=", r" \1 ", rest, flags=re.I)) if t]
-    at = 0
+    at, bare = 0, False
 
     def number() -> float | None:
         nonlocal at
@@ -354,11 +354,11 @@ def _parse_source_spec(rest: str, params: dict[str, float]) -> tuple[float, floa
     while at < len(toks):
         word = toks[at].lower()
         if dc is None and (v := number()) is not None:
-            dc = v
+            dc, bare = v, True
             continue
         at += 1
         if word == "dc" and (v := number()) is not None:
-            dc = v
+            dc = dc if bare else v       # in ngspice a plain value first wins over DC, and the last DC over the others
         elif word == "ac":
             ac_mag, ac_ph = (1.0 if (v := number()) is None else v), number() or 0.0
         elif word in WAVES and wave is None:
@@ -390,8 +390,8 @@ def _tail(lead: str, toks: list[str], params: dict[str, float], line: str) -> di
     extra: dict[str, float] = {}
     for tok in toks:
         k, eq, v = tok.lower().partition("=")
-        if eq and lead == "R" and k in ("noisy", "ac") or not eq and k in FLAGS and lead in "DQJMS":
-            continue             # nothing here depends on these but where Newton starts
+        if not eq and k in FLAGS and lead in "DQJMS":
+            continue             # nothing depends on these but where Newton starts
         if eq and k == "ic" and lead in "DQJM":
             raise ValueError(f"Unsupported IC on a device: {line}")
         if eq and k not in cards.INSTANCE.get(lead, ()) or not eq and (lead not in "DQJ" or "area" in extra):
@@ -661,8 +661,11 @@ def _parse_deck(text: str, where: _Where) -> Deck:
     cur_sub: tuple[str, list[str], list[str]] | None = None
     cards_of: dict[str, Line] = {}       # where each analysis and each named node stands, to complain about later
     named: list[tuple[Line, str]] = []
+    ended = False
     for line in joined:
         where.line = line
+        if ended:
+            raise ValueError(f"Unsupported after .end: {line}")
         if line.lower().startswith(".subckt"):
             toks = line.split()
             sname = toks[1].lower()
@@ -688,8 +691,11 @@ def _parse_deck(text: str, where: _Where) -> Deck:
                 words = [t for t in toks[1:] if cmd != ".tran" or t.lower() != "uic"]
                 if len(words) not in TAKES[cmd]:
                     raise ValueError(f"Cannot parse {cmd} with {len(words)} values: {line}")
+                if cmd != ".op" and any(kind == cmd[1:] for kind, _ in analyses):
+                    raise ValueError(f"Unsupported: a second {cmd}: {line}")
             if cmd == ".end":
-                break
+                ended = True
+                continue
             if cmd == ".param":
                 for kv in re.findall(r"([A-Za-z_]\w*)\s*=\s*([^\s]+)", line[6:]):
                     params[kv[0].lower()] = parse_val(kv[1], params)
@@ -1182,8 +1188,13 @@ class MNACircuit:
         onoise = np.zeros(len(freqs), dtype=np.float64)
         inoise = np.zeros(len(freqs), dtype=np.float64)
         b_vin = np.zeros(self.dim, dtype=np.complex128)
-        if vin_name in self.branch_idx:
+        vin = next(el for el in self.deck.elements if el.name == vin_name)
+        if vin.kind == "V":
             b_vin[self.branch_idx[vin_name]] = 1.0
+        else:                            # then the input noise is a current
+            for node, amps in zip(vin.nodes, (-1.0, 1.0)):
+                if at(node) >= 0:
+                    b_vin[at(node)] += amps
 
         for k, f_hz in enumerate(freqs):
             Y = J_dc.astype(np.complex128) + 1j * (2.0 * math.pi * float(f_hz)) * C_ac
@@ -1193,9 +1204,7 @@ class MNACircuit:
                 z_tr = (adj[n1] if n1 >= 0 else 0.0) - (adj[n2] if n2 >= 0 else 0.0)
                 sv += float(abs(z_tr) ** 2) * (white + a / float(f_hz) ** b)
             onoise[k] = math.sqrt(max(0.0, sv))
-            if vin_name in self.branch_idx:
-                gain = abs(np.linalg.solve(Y, b_vin)[out_i])
-                inoise[k] = onoise[k] / max(1e-30, float(gain))
+            inoise[k] = onoise[k] / max(1e-30, float(abs(np.linalg.solve(Y, b_vin)[out_i])))
 
         df = np.diff(freqs)
         v2_mid = 0.5 * (onoise[:-1] ** 2 + onoise[1:] ** 2)
