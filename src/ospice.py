@@ -56,6 +56,7 @@ COMPILE_AFTER = 1000         # .tran steps, from where on it pays to compile the
 PREDICTED_ITERATIONS = 20    # a .tran step that starts from a prediction and needs more starts again from the last point
 VT_300K = 0.025852  # kT/q at 300 K, used only by the precompiled ensemble (sel/ensemble.sel)
 GMIN_DEFAULT = 1e-12
+SINGULAR = "The circuit has no single solution, its equations are singular: look for a negative resistance or a controlled source that cancels the rest"
 
 
 class Drift(RuntimeError):
@@ -782,6 +783,8 @@ def _parse_deck(text: str, where: _Where) -> Deck:
     for where.line, n in named:
         if n not in nodes:
             raise ValueError(f"Unknown node {n}: it is not in the circuit")
+        if n == "0" and where.line.split()[0].lower() in (".sens", ".noise"):
+            raise ValueError("Unsupported output v(0): ground has no noise and depends on nothing")
     for kind, args in analyses:
         where.line = cards_of.get(kind, "")
         for src, step in zip(args[0::4], args[3::4]) if kind == "dc" else [(args[1], 1.0)] if kind == "noise" else []:
@@ -1056,10 +1059,18 @@ class MNACircuit:
         for _ in range(2 * len(self.closed) + 1):
             out = self._solve(x_init, t, dc_overrides, tran_ctx, held, max_iter)
             wants = {el.name: self._switch(el, out[0])[0] for el in self.deck.elements if el.kind == "S"}
-            if tran_ctx is not None or wants == self.closed:
+            if tran_ctx is not None:
+                return out
+            if wants == self.closed:
+                self.refuse_singular(out[0], t, None, held)
                 return out
             self.closed, x_init = wants, out[0]
         raise Drift("the switches find no state to rest in")
+
+    def refuse_singular(self, x: np.ndarray, t: float | None = None, tran_ctx: dict[str, Any] | None = None, held: dict[str, float] | None = None) -> None:
+        """Rounding makes up a solution to singular equations."""
+        if self.equations.singular(x, t, tran_ctx, held):
+            raise Drift(SINGULAR)
 
     def _solve(self, x_init: np.ndarray | None, t: float | None, dc_overrides: dict[str, float] | None, tran_ctx: dict[str, Any] | None,
                held: dict[str, float] | None, max_iter: int) -> tuple[np.ndarray, equations.State | None, float, int]:
@@ -1113,6 +1124,8 @@ class MNACircuit:
                     self.shunt = 0.0
         x, state, kcl_err, it, ok = found
         if not ok:
+            if self.linear:                              # its Jacobian is the same everywhere
+                self.refuse_singular(np.ones(self.dim), t, tran_ctx, held)
             raise Drift(f"KCL failed to converge: {why or f'max residual = {kcl_err:.3e} A (limit {DRIFT:.1e} A)'}")
         return x, state, kcl_err, it
 
@@ -1417,6 +1430,8 @@ class MNACircuit:
                         raise
                     rejected, h = rejected + 1, h_now / 8.0
                     continue
+                if steps == 0 and self.deck.tran.get("uic"):      # no operating point has been looked at
+                    self.refuse_singular(x_new, t_new, ctx)
                 q_new = st_new.q
 
                 # Largest error over its tolerance: charges by truncation, outputs by interpolation.
