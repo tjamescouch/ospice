@@ -132,6 +132,14 @@ def test_a_value_changes_in_place(name, value, before, after):
     assert node(do="value", text=edit(NETLIST, ["setValue", name, value]), name=name) == value
 
 
+def test_an_expression_is_one_value_whatever_its_spaces():
+    text = "t\n.param r=1k\nV1 a 0 1\nR1 a b {r * 2} ; load\nX1 b 0 cell PARAMS: w={r + 1}\n.subckt cell p q PARAMS: w=1\nR1 p q {w}\n.ends\n.op\n.end\n"
+    assert node(do="value", text=text, name="r1") == "{r * 2}"
+    assert edit(text, ["setValue", "r1", "{r / 2}"]) == text.replace("{r * 2}", "{r / 2}")
+    assert edit(text, ["setValue", "r1", "3k"]) == text.replace("{r * 2}", "3k")
+    assert edit(text, ["connect", "a", "b"]) == text.replace("R1 a b", "R1 a a").replace("X1 b", "X1 a")       # PARAMS: is no node
+
+
 def test_a_source_becomes_another_across_lines():
     new = edit(NETLIST, ["setValue", "v1", "DC 3"])
     assert node(do="value", text=new, name="v1") == "DC 3"

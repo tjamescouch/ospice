@@ -15,12 +15,13 @@ const blankVerilog = text => text.replace(/^[ \t]*\.verilog[ \t]*\r?\n[\s\S]*?^[
 
 // Every top-level element: its name, its tokens as {at, end, text} and the stretch of text it covers,
 // continuation lines included.
+const TOKEN = /(?:\{[^}]*\}|'[^']*'|[^\s=])+|=/g;       // {2 * r} is one
 function elements(text) {
   text = blankVerilog(text);
   const out = [];
   let at = 0, first = true, depth = 0, open = null;
   for (const raw of text.split('\n')) {
-    const code = raw.split(/[;$]/)[0], lead = code.trimStart(), tokens = [...code.matchAll(/[^\s=]+|=/g)].map(m => ({at: at + m.index, end: at + m.index + m[0].length, text: m[0]}));
+    const code = raw.split(/[;$]/)[0], lead = code.trimStart(), tokens = [...code.matchAll(TOKEN)].map(m => ({at: at + m.index, end: at + m.index + m[0].length, text: m[0]}));
     if (/^\.end\s*$/i.test(lead)) break;
     if (lead && !first && lead[0] !== '*') {
       if (lead[0] === '+') {
@@ -68,7 +69,7 @@ const the = (text, name) => { const el = elements(text).find(e => e.name === nam
 
 // The tokens that name an element's nodes. Tokens from the first NAME= on are parameters.
 function nodeTokens({name, tokens}) {
-  const eq = tokens.findIndex(t => t.text === '='), plain = tokens.slice(0, eq < 0 ? tokens.length : eq - 1), kind = name[0];
+  const eq = tokens.findIndex(t => t.text === '='), plain = tokens.slice(0, eq < 0 ? tokens.length : eq - 1).filter(t => !/^params:$/i.test(t.text)), kind = name[0];
   if (kind === 'k') return [];
   if (kind === 'x') return plain.slice(1, -1);
   return plain.slice(1, 1 + ({e: 4, g: 4, j: 3, q: 3, m: plain.length >= 6 ? 4 : 3}[kind] ?? 2));
@@ -96,7 +97,7 @@ const valueStart = el => (el.name[0] === 'k' ? 3 : 1 + nodeTokens(el).length);
 
 // Only the tokens that differ are replaced, so that comments between continuation lines stay.
 export function setValue(text, name, value) {
-  const el = the(text, name), old = el.tokens.slice(valueStart(el)), now = value.match(/[^\s=]+|=/g) ?? [];
+  const el = the(text, name), old = el.tokens.slice(valueStart(el)), now = value.match(TOKEN) ?? [];
   if (!now.length) throw new Error(`${name.toUpperCase()} needs a value`);
   if (/[;$\n]/.test(value)) throw new Error('a value cannot hold ; or $');
   let a = 0, b = 0;

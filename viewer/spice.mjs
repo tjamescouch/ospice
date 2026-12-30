@@ -201,9 +201,53 @@ const normNode = n => (n.toLowerCase() === '0' || n.toLowerCase() === 'gnd' ? '0
 // The fewest words on each kind of element line.
 const LEAST = {R: 4, C: 4, L: 4, K: 4, V: 3, I: 3, D: 3, J: 4, M: 5, Q: 4, E: 6, G: 6, F: 5, H: 5, B: 4, S: 6, W: 5, X: 2};
 
-// A card, with the number of its first line in the deck. Complaints about it start with that.
+// A card, with the number of its first line in the deck, which complaints about it start with, and the parameters it sees if it came from a subcircuit.
 class Line extends String {
-  constructor(text, at) { super(text); this.at = at; }
+  constructor(text, at, params = null) { super(text); this.at = at; this.params = params; }
+}
+const TAIL = /\s(?:params\s*:|[A-Za-z_]\w*\s*=)/i;
+
+// The settings in "a=1 b = a*2 c={a + b}".
+function givenIn(text, line) {
+  text = text.replace(/^\s*params\s*:/i, '');
+  const found = [...text.matchAll(/([A-Za-z_]\w*)\s*=(?!=)/g)].filter(m => m.index === 0 || ' \t,'.includes(text[m.index - 1])), trim = t => t.replace(/^[ \t,]+|[ \t,]+$/g, '');
+  const out = Object.fromEntries(found.map((m, i) => [m[1].toLowerCase(), trim(text.slice(m.index + m[0].length, found[i + 1]?.index))]));
+  if (trim(text.slice(0, found[0]?.index)) || Object.values(out).includes('')) throw new Error(`Cannot parse the parameters: ${line}`);
+  for (const [k, v] of Object.entries(out)) if (/\s/.test(v.replace(/\{.*\}|'[^']*'/g, ''))) throw new Error(`Cannot parse ${k}=${v}: an expression with spaces needs {brackets}`);       // ngspice would stop at the space and drop the rest
+  return out;
+}
+
+// Parameters worked out from each other, in whatever order they stand, and from those outside.
+function resolve(given, outer) {
+  const done = {}, busy = [];
+  const names = k => {
+    if (Object.hasOwn(done, k)) return done[k];
+    if (!Object.hasOwn(given, k)) return Object.hasOwn(outer, k) ? outer[k] : undefined;
+    if (busy.includes(k)) throw new Error(`Cannot parse .param ${k}: it depends on itself`);
+    busy.push(k);
+    const v = expr.number(given[k], names);
+    busy.pop();
+    return done[k] = v;
+  };
+  Object.keys(given).forEach(names);
+  return {...outer, ...done};
+}
+
+// The line with a number in place of each {expression} and 'expression'. What a B source computes is left to it.
+function fill(line, params) {
+  if (/^[BEGFH]\S*\s+\S+\s+\S+\s+(?:[vi]|value)\s*=/i.test(line)) return line;
+  let out = '', at = 0;
+  for (let m; (m = line.slice(at).match(/[{']/));) {
+    const start = at + m.index;
+    let end = start;
+    if (line[start] === "'") end = line.indexOf("'", start + 1);
+    else for (let depth = 0; end < line.length; end++) { depth += {'{': 1, '}': -1}[line[end]] ?? 0; if (!depth) break; }
+    if (end <= start || end >= line.length) throw new Error(`Cannot parse an expression that does not close: ${line}`);
+    out += line.slice(at, start) + expr.number(line.slice(start + 1, end), params);
+    at = end + 1;
+    if (/[\w{']/.test(line[at] ?? '')) throw new Error(`Cannot parse '${line.slice(start, end + 2)}': ${line}`);       // {r}k is no number
+  }
+  return out + line.slice(at);
 }
 function located(line, does) {
   try { return does(); } catch (e) {
@@ -257,8 +301,12 @@ function modelAt(toks, lead, models) {
   return fourth && !(toks[4].toLowerCase() in models) && toks[5].toLowerCase() in models ? 5 : 4;
 }
 
-function expandSubckts(lines, subckts, models, everywhere, prefix = '', nodeMap = {}) {
-  const out = [];
+// Element lines without subcircuits. In one, scope is its parameters and local its own models by their name in the deck.
+function expandSubckts(lines, subckts, models, everywhere, addModel, scope, prefix = '', nodeMap = {}, local = {}) {
+  const out = [], isModel = line => /^\.model\b/i.test(line), own = tok => local[tok?.toLowerCase()] ?? tok;
+  local = {...local};
+  for (const line of lines) if (isModel(line)) located(line, () => { const [name, as] = addModel(line, scope, prefix); local[name] = as; });
+  const known = {...models, ...local};
   const mapN = raw => {
     const nn = normNode(raw);
     if (nn === '0') return '0';
@@ -266,13 +314,14 @@ function expandSubckts(lines, subckts, models, everywhere, prefix = '', nodeMap 
   };
   const mapEl = raw => (prefix ? `${raw[0]}${prefix}${raw.slice(1).toLowerCase()}` : raw.toLowerCase());
 
-  for (const whole of lines) located(whole, () => {
-    const line = behavioural(String(whole)), lead = line === String(whole) ? line[0].toUpperCase() : 'B', toks = split(line);
-    const push = text => out.push(new Line(text.trimEnd(), whole.at));       // a line with nothing after its nodes or model would end in an empty token
+  for (const whole of lines) if (!isModel(whole)) located(whole, () => {
+    const isX = /^x/i.test(whole), filled = isX ? String(whole) : fill(String(whole), scope), line = behavioural(filled), lead = line === filled ? line[0].toUpperCase() : 'B', toks = split(line);
+    const push = text => out.push(new Line(text.trimEnd(), whole.at, prefix ? scope : null));       // a line with nothing after its nodes or model would end in an empty token
     if (toks.length < (LEAST[lead] ?? 0)) throw new Error(`Cannot parse an incomplete element line: ${whole}`);
     if (lead === 'X') {
       const inst = toks[0].slice(1).toLowerCase();
-      const pos = toks.slice(1).filter(t => !t.includes('='));
+      const tail = line.search(TAIL), pos = (tail < 0 ? line : line.slice(0, tail)).trim().split(/\s+/).slice(1);
+      if (!pos.length) throw new Error(`Cannot parse an incomplete element line: ${whole}`);
       const subName = pos[pos.length - 1].toLowerCase();
       const actual = pos.slice(0, -1);
       const sub = subckts[subName];
@@ -280,18 +329,23 @@ function expandSubckts(lines, subckts, models, everywhere, prefix = '', nodeMap 
       if (actual.length !== sub.ports.length) throw new Error(`.subckt ${subName} expects ${sub.ports.length} ports`);
       const childMap = {};
       sub.ports.forEach((p, idx) => { childMap[p] = mapN(actual[idx]); });
-      out.push(...expandSubckts(sub.body, subckts, models, everywhere, `${prefix}${inst}_`, childMap));
+      const gives = Object.entries(tail < 0 ? {} : givenIn(line.slice(tail), line)).map(([k, v]) => [k, String(expr.number(v, scope))]);
+      for (const [k] of gives) if (!Object.hasOwn(sub.has, k)) throw new Error(`Unknown parameter ${k}: .subckt ${subName} has none of that name`);
+      const isParam = b => /^\.param\b/i.test(b), within = sub.body.filter(isParam).map(b => givenIn(b.slice(6), b));
+      const inner = resolve(Object.assign({}, sub.has, ...within, Object.fromEntries(gives)), scope);
+      out.push(...expandSubckts(sub.body.filter(b => !isParam(b)), sub.inside, models, everywhere, addModel, inner, `${prefix}${inst}_`, childMap, local));
     } else {
       const en = mapEl(toks[0]);
+      if (lead === 'D') toks[3] = own(toks[3]) ?? '';
       if ('RCLD'.includes(lead)) push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${toks.slice(3).join(' ')}`);
       else if (lead === 'V' || lead === 'I') {
         const rest = line.replace(/^\S+\s+\S+\s+\S+\s*/, '');
         push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${rest}`);
       } else if ('QJM'.includes(lead)) {
-        const n = lead !== 'J' && toks.length > 4 ? modelAt(toks, lead, models) : 4;
-        push([en, ...toks.slice(1, n).map(mapN), ...toks.slice(n)].join(' '));
-      } else if (lead === 'S') push([en, ...toks.slice(1, 5).map(mapN), ...toks.slice(5)].join(' '));
-      else if (lead === 'W') push([en, ...toks.slice(1, 3).map(mapN), mapEl(toks[3] ?? ''), ...toks.slice(4)].join(' '));
+        const n = lead !== 'J' && toks.length > 4 ? modelAt(toks, lead, known) : 4;
+        push([en, ...toks.slice(1, n).map(mapN), ...toks.slice(n, n + 1).map(own), ...toks.slice(n + 1)].join(' '));
+      } else if (lead === 'S') push([en, ...toks.slice(1, 5).map(mapN), own(toks[5]), ...toks.slice(6)].join(' '));
+      else if (lead === 'W') push([en, ...toks.slice(1, 3).map(mapN), mapEl(toks[3] ?? ''), own(toks[4]), ...toks.slice(5)].join(' '));
       else if (lead === 'B') {
         const own = (_, kind, ...names) => ` ${kind}(${names.slice(0, 2).filter(Boolean).map(/v/i.test(kind) ? mapN : mapEl).join(',')})`;
         push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${after(line, 3).replace(new RegExp(`(?<![A-Za-z0-9_])${expr.PROBE}`, 'gi'), own)}`);
@@ -326,52 +380,64 @@ export function parseDeck(text) {
   for (let idx = 1; idx < raw.length; idx++) {             // the first line is the title, whatever it says
     const line = raw[idx].split(/[;$]/)[0].trim();
     if (!line || line.startsWith('*')) continue;
-    if (line.startsWith('+') && joined.length) joined.push(new Line(`${joined.at(-1)} ${line.slice(1).trim()}`, joined.pop().at));
+    const last = joined.at(-1), more = last && /^\.model\b/i.test(last) && last.split('(').length > last.split(')').length && /^(\)|[A-Za-z_]\w*\s*=)/.test(line);       // brackets that are still open go on without a +
+    if (more) joined.push(new Line(`${joined.at(-1)} ${line}`, joined.pop().at));
+    else if (line.startsWith('+') && joined.length) joined.push(new Line(`${joined.at(-1)} ${line.slice(1).trim()}`, joined.pop().at));
     else joined.push(new Line(line, idx + 1));
   }
-  const params = {}, models = {}, analyses = [], ic = {}, options = {}, subckts = {}, topLines = [];
+  const models = {}, analyses = [], ic = {}, options = {}, subckts = Object.create(null), topLines = [];
   const nodeset = {}, temps = {}, everywhere = new Set();
   let tran = {};
   let optimize = null, mc = null;
-  let curSub = null;
-  const addModel = line => {
+  // A model's name in the deck and its own: a subcircuit's has the instance before it if there is another of that name.
+  const addModel = (given, scope, prefix = '') => {
+    const line = fill(String(given), scope);
     const m = line.match(/\.model\s+(\S+)\s+([A-Za-z0-9_]+)(.*)$/i);
     if (!m) throw new Error(`Cannot parse the model: ${line}`);
     const name = m[1].toLowerCase(), made = {type: m[2].toLowerCase(), params: {}}, text = o => JSON.stringify([o.type, Object.entries(o.params).sort()]);
     const pair = /([A-Za-z_]\w*)\s*=\s*([^\s,()]+)/g, left = m[3].replace(pair, ' ').split(/[\s,()]+/).filter(Boolean);
     if (left.length && cards.known(made.type)) throw new Error(`Cannot parse '${left[0]}' in the model: ${line}`);
-    made.params = cards.card(made.type, [...m[3].matchAll(pair)].map(kv => [kv[1].toLowerCase(), kv[2]]), v => parseVal(v, params));
-    if (models[name] && text(models[name]) !== text(made)) throw new Error(`Unsupported: .model ${name} is given twice, differently`);
-    models[name] = made;
+    made.params = cards.card(made.type, [...m[3].matchAll(pair)].map(kv => [kv[1].toLowerCase(), kv[2]]), v => parseVal(v, scope));
+    const as = models[name] && text(models[name]) !== text(made) ? prefix + name : name;
+    if (models[as] && text(models[as]) !== text(made)) throw new Error(`Unsupported: .model ${name} is given twice, differently`);
+    models[as] = made;
+    return [name, as];
   };
   const named = [];                                        // [line, node] of each node that a card names, to look for once the parts are read
-  let ended = false;
-  for (const line of joined) located(line, () => {
-    if (ended) return;
-    if (/^\.subckt\b/i.test(line)) {
-      const toks = line.split(/\s+/);
-      curSub = {name: toks[1].toLowerCase(), ports: toks.slice(2).filter(t => !t.includes('=')).map(normNode), body: []};
-      return;
-    }
-    if (/^\.ends\b/i.test(line)) {
-      if (curSub) { subckts[curSub.name] = curSub; curSub = null; }
-      return;
-    }
-    if (curSub) {
-      if (/^\.model\b/i.test(line)) addModel(line);
-      else curSub.body.push(line);
-      return;
-    }
+  const opened = [], outside = [], same = (a, b) => JSON.stringify([a.ports, a.has, a.lines]) === JSON.stringify([b.ports, b.has, b.lines]);
+  const around = () => opened.at(-1)?.inside ?? subckts;    // what a body sees: its own subcircuits, then those around its definition
+  for (const line of joined) {
+    const word = line.split(/\s+/)[0].toLowerCase();
+    if (word === '.end' && !opened.length) break;
+    for (const o of opened) o.lines.push(String(line));
+    located(line, () => {
+      if (word === '.subckt') {
+        const tail = line.search(TAIL), toks = (tail < 0 ? line : line.slice(0, tail)).trim().split(/\s+/).slice(1);
+        if (!toks.length) throw new Error(`Cannot parse .subckt without a name: ${line}`);
+        opened.push({name: toks[0].toLowerCase(), ports: toks.slice(1).map(normNode), has: tail < 0 ? {} : givenIn(line.slice(tail), line), body: [], inside: Object.create(around()), lines: []});       // one may stand in another
+      } else if (word === '.ends') {
+        const made = opened.pop();
+        if (!made) throw new Error('Cannot parse .ends: no .subckt is open');
+        const here = around();
+        if (Object.hasOwn(here, made.name) && !same(here[made.name], made)) throw new Error(`Unsupported: .subckt ${made.name} is given twice, differently`);
+        here[made.name] = made;
+      } else (opened.at(-1)?.body ?? outside).push(line);
+    });
+  }
+  if (opened.length) throw new Error(`Cannot parse .subckt ${opened.at(-1).name}: it needs an .ends`);
+  const isParam = line => /^\.param(\s|$)/i.test(line);
+  const params = resolve(Object.assign({}, ...outside.filter(isParam).map(line => located(line, () => givenIn(line.slice(6), line)))), {});
+  for (const given of outside) located(given, () => {
+    if (isParam(given)) return;
+    if (/^\.model\b/i.test(given)) { addModel(given, params); return; }
+    const line = given[0] === '.' ? new Line(fill(String(given), params), given.at) : given;
     if (line.startsWith('.')) {
       const toks = line.split(/\s+/), cmd = toks[0].toLowerCase();
-      if (cmd === '.end') { ended = true; return; }
       if (cmd in TAKES) {
         const n = toks.slice(1).filter(t => cmd !== '.tran' || t.toLowerCase() !== 'uic').length;
         if (!TAKES[cmd].includes(n)) throw new Error(`Cannot parse ${cmd} with ${n} values: ${line}`);
       }
-      if (cmd === '.param') {
-        for (const m of line.slice(6).matchAll(/([A-Za-z_]\w*)\s*=\s*([^\s]+)/g)) params[m[1].toLowerCase()] = parseVal(m[2], params);
-      } else if (cmd === '.option' || cmd === '.options') {
+      if (cmd === '.option' || cmd === '.options') {
         for (const m of after(line, 1).matchAll(/([^\s=,]+)(?:\s*=\s*([^\s,]+))?/g)) {
           const k = m[1].toLowerCase(), v = (m[2] ?? '').toLowerCase();
           if (['temp', 'tnom', 'gmin'].includes(k)) temps[k] = parseVal(v, params);
@@ -386,7 +452,6 @@ export function parseDeck(text) {
         if (toks.length !== 2) throw new Error(`Unsupported .temp with several temperatures: ${line}`);
         temps.temp = parseVal(toks[1], params);
       } else if (cmd === '.global') toks.slice(1).forEach(n => everywhere.add(normNode(n)));
-      else if (cmd === '.model') addModel(line);
       else if (cmd === '.optimize' || cmd === '.optimise') {
         const more = parseOptimize(line, tok => parseVal(tok, params), normNode);
         optimize = {parts: [...(optimize?.parts ?? []), ...more.parts], targets: [...(optimize?.targets ?? []), ...more.targets]};
@@ -414,10 +479,9 @@ export function parseDeck(text) {
       }
     } else topLines.push(line);
   });
-  if (curSub) throw new Error(`Cannot parse .subckt ${curSub.name}: it needs an .ends`);
 
-  const parseLine = given => located(given, () => {
-    const line = String(given), toks = split(line), lead = 'EGFH'.includes(line[0].toUpperCase()) && /^[vi]=/i.test(toks[3] ?? '') ? 'B' : line[0].toUpperCase(), name = toks[0].toLowerCase(), nodes = n => toks.slice(1, 1 + n).map(normNode);
+  const top = params, parseLine = given => located(given, () => {
+    const params = given.params ?? top, line = String(given), toks = split(line), lead = 'EGFH'.includes(line[0].toUpperCase()) && /^[vi]=/i.test(toks[3] ?? '') ? 'B' : line[0].toUpperCase(), name = toks[0].toLowerCase(), nodes = n => toks.slice(1, 1 + n).map(normNode);
     if ('RCL'.includes(lead)) return {kind: lead, name, nodes: nodes(2), val: parseVal(toks[3], params), extra: tail(lead, toks.slice(4), params, line)};
     if (lead === 'K' && (toks.length > 4 || Math.abs(parseVal(toks[3], params)) > 1)) throw new Error(`Unsupported: K takes two inductors and a coupling of at most 1: ${line}`);
     if (lead === 'K') return {kind: 'K', name, nodes: [], ref: toks[1].toLowerCase(), ref2: toks[2].toLowerCase(), val: parseVal(toks[3], params)};
@@ -439,7 +503,7 @@ export function parseDeck(text) {
     if (lead === 'B') {
       const m = after(line, 3).trim().match(/^([vi])\s*=\s*(.+)$/i);
       if (!m) throw new Error(`A B source needs v=<expression> or i=<expression>: ${line}`);
-      return {kind: 'B', name, nodes: nodes(2), ref: m[1].toLowerCase(), expr: expr.parse(m[2].trim().replace(/^[{'](.*)[}']$/, '$1'), params)};
+      return {kind: 'B', name, nodes: nodes(2), ref: m[1].toLowerCase(), expr: expr.parse(m[2], params)};
     }
     if (lead === 'S' || lead === 'W') {
       const at = lead === 'S' ? 5 : 4, state = (toks[at + 1] ?? 'off').toLowerCase();
@@ -456,11 +520,11 @@ export function parseDeck(text) {
   const topElements = [], elements = [], kinds = new Map();
   for (const line of topLines) {
     const block = line[0].toUpperCase() === 'X';
-    const made = expandSubckts([line], subckts, models, everywhere).map(parseLine);
+    const made = expandSubckts([line], subckts, models, everywhere, addModel, params).map(parseLine);
     located(line, () => { for (const el of made) { if (kinds.has(el.name)) throw new Error(`Unsupported: a second part is named ${el.name}`); kinds.set(el.name, el.kind); } });
     elements.push(...made);
     if (block) {
-      const toks = line.split(/\s+/), pos = toks.slice(1).filter(t => !t.includes('='));
+      const tail = line.search(TAIL), toks = (tail < 0 ? line : line.slice(0, tail)).trim().split(/\s+/), pos = toks.slice(1);
       topElements.push({kind: 'X', name: toks[0].toLowerCase(), nodes: pos.slice(0, -1).map(normNode), model: pos[pos.length - 1].toLowerCase()});
     } else topElements.push(...made.map(el => ({...el})));
   }

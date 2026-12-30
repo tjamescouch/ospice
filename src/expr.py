@@ -3,7 +3,11 @@
     e = parse("min(max(v(in), -12), 12)", params)
     value, slopes = evaluate(e, lambda kind, name: ..., time)     # slopes: {("v", node) or ("i", source): d value}
 
-viewer/expr.mjs is the same in JavaScript.
+And of {expressions} and .param, whose names and numbers are known before anything runs:
+
+    number("2 * r + 1k", params)
+
+viewer/expr.mjs is the same in JavaScript. Functions, grouping and corner cases are ngspice's, which differ between the two.
 """
 from __future__ import annotations
 
@@ -25,13 +29,36 @@ FN1: dict[str, tuple[Callable[[float], float], Callable[[float], float]]] = {
     "sin": (math.sin, math.cos), "cos": (math.cos, lambda x: -math.sin(x)), "tan": (math.tan, lambda x: 1.0 + math.tan(x) ** 2),
     "atan": (math.atan, lambda x: 1.0 / (1.0 + x * x)), "sinh": (math.sinh, math.cosh), "cosh": (math.cosh, math.sinh),
     "tanh": (math.tanh, lambda x: 1.0 - math.tanh(x) ** 2), "sgn": (_sign, lambda x: 0.0),
-    "u": (lambda x: 0.5 + 0.5 * _sign(x), lambda x: 0.0), "uramp": (lambda x: max(0.0, x), lambda x: float(x > 0.0)),
+    "asin": (math.asin, lambda x: 1.0 / math.sqrt(1.0 - x * x)), "acos": (math.acos, lambda x: -1.0 / math.sqrt(1.0 - x * x)),
+    "asinh": (math.asinh, lambda x: 1.0 / math.sqrt(1.0 + x * x)), "acosh": (math.acosh, lambda x: 1.0 / math.sqrt(x * x - 1.0)),
+    "atanh": (math.atanh, lambda x: 1.0 / (1.0 - x * x)),
+    "floor": (lambda x: float(math.floor(x)), lambda x: 0.0), "ceil": (lambda x: float(math.ceil(x)), lambda x: 0.0),
+    "nint": (lambda x: float(round(x)), lambda x: 0.0), "u": (lambda x: 0.5 + 0.5 * _sign(x), lambda x: 0.0), "uramp": (lambda x: max(0.0, x), lambda x: float(x > 0.0)),
 }
 
 
-def parse(text: str, params: dict[str, float]) -> Any:
+# What only an {expression} has.
+CONSTANT: dict[str, tuple[Callable[[float], float], Callable[[float], float]]] = {
+    "int": (lambda x: float(math.trunc(x)), lambda x: 0.0), "sqr": (lambda x: x * x, lambda x: 2.0 * x), "arctan": FN1["atan"]}
+
+
+def number(text: str, params: dict[str, float]) -> float:
+    """The value of an {expression} or of a .param."""
+    def read(kind: str, name: str) -> float:
+        raise ValueError(f"Unsupported: {text!r} reads {kind}({name}), but a parameter is one number")
+
+    try:
+        v = evaluate(parse(text, params, constant=True), read, 0.0)[0]
+    except ArithmeticError as e:
+        raise ValueError(f"Cannot parse {text!r}: {str(e).replace(' in a B source', '')} has no value") from e
+    if not math.isfinite(v):
+        raise ValueError(f"Cannot parse {text!r}: it has no value")
+    return v
+
+
+def parse(text: str, params: dict[str, float], constant: bool = False) -> Any:
     toks: list[tuple[str, Any]] = []
-    at, s = 0, text.strip().lower()
+    at, s = 0, re.sub("[{']", "(", re.sub(r"'([^']*)'", r"(\1)", text)).replace("}", ")").strip().lower()
     while at < len(s):
         if m := PROBE.match(s, at):
             toks.append(("probe", ("probe", *m.groups())))
@@ -72,7 +99,7 @@ def parse(text: str, params: dict[str, float]) -> Any:
             return unary()
         left = binary(level + 1)
         while op := take(*BINARY[level]):
-            left = (op, left, binary(level + 1))
+            left = ("div" if op == "/" and constant else op, left, binary(level + 1))
         return left
 
     def unary() -> Any:
@@ -85,7 +112,7 @@ def parse(text: str, params: dict[str, float]) -> Any:
     def power() -> Any:
         left = atom()                # from the left, as in ngspice: 2^3^2 is 64
         while take("^", "**"):
-            left = ("^", left, exponent())
+            left = ("^", ("abs", left) if constant else left, exponent())       # {(-2)^3} is 8 in ngspice
         return left
 
     def exponent() -> Any:
@@ -105,7 +132,7 @@ def parse(text: str, params: dict[str, float]) -> Any:
             raise ValueError(f"Cannot parse the expression {text!r}: it is incomplete")
         pos += 1
         if not take("("):
-            if v == "time":
+            if v == "time" and not constant:
                 return ("time",)
             if v in params:
                 return float(params[v])
@@ -116,8 +143,13 @@ def parse(text: str, params: dict[str, float]) -> Any:
         while take(","):
             args.append(ternary())
         need(")")
-        if v in ("min", "max") and len(args) == 2 or v in FN1 and len(args) == 1:
+        if v in ("min", "max") and len(args) == 2 or (v in FN1 or constant and v in CONSTANT) and len(args) == 1:
             return (v, *args)
+        if v == "ternary_fcn" and len(args) == 3:
+            return ("?", *args)
+        if v == "pwr" and len(args) == 2:
+            size = ("^", ("abs", args[0]), args[1])
+            return size if constant else ("*", ("sgn", args[0]), size)
         if v == "pow" and len(args) == 2:
             return ("^", *args)
         raise ValueError(f"Unsupported function {v}() with {len(args)} arguments in the expression {text!r}")
@@ -156,8 +188,8 @@ def evaluate(e: Any, read: Callable[[str, str], float], time: float) -> tuple[fl
         return -x, {k: -d for k, d in dx.items()}
     if op == "!":
         return float(x == 0.0), {}
-    if op in FN1:
-        f, slope = FN1[op]
+    if op in FN1 or op in CONSTANT:
+        f, slope = FN1.get(op) or CONSTANT[op]
         try:
             y, g = f(x), slope(x) if dx else 0.0
         except (ValueError, ZeroDivisionError, OverflowError) as err:
@@ -176,6 +208,8 @@ def evaluate(e: Any, read: Callable[[str, str], float], time: float) -> tuple[fl
             v, a, b = (x + y, 1.0, 1.0) if op == "+" else (x - y, 1.0, -1.0)
         elif op == "*":
             v, a, b = x * y, y, x
+        elif op == "div":
+            v, a, b = x / y, 0.0, 0.0
         elif op == "/":
             y = y or 1e-32        # as in ngspice
             v, a, b = x / y, 1.0 / y, -x / (y * y)
