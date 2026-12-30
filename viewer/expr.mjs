@@ -5,7 +5,7 @@
 //
 // And of {expressions} and .param, whose names and numbers are known before anything runs: number('2 * r + 1k', params).
 // src/expr.py is the same in Python. Functions, grouping (2^3^2 is 64) and corner cases are ngspice's, which differ between the two.
-// if() and limit() are LTspice's and PSpice's, where those agree.
+// if() is LTspice's and PSpice's, where those agree, and limit(x, lo, hi) is min(max(x, lo), hi), as in LTspice.
 const TOKEN = /\s*(?:((?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)([a-z]*)|([a-z_][\w.#]*)|(\*\*|&&|\|\||[<>=!]=|<>|[-+*/^()<>?:,!]))/y;
 export const PROBE = '([vi])\\s*\\(\\s*([^\\s,()]+)\\s*(?:,\\s*([^\\s,()]+)\\s*)?\\)';
 const PROBE_AT = new RegExp(`\\s*${PROBE}`, 'y');
@@ -95,12 +95,7 @@ export function parse(text, names = {}, constant = false) {
       if (!boolean(args[0])) throw new Error(`Unsupported: the condition of if() in '${text}' is no comparison, and simulators differ on which numbers are true: write it as one, such as v(a) > 0.5`);
       return {op: '?', args};
     }
-    if (v === 'limit' && args.length === 3) {
-      const [lo, hi] = args.slice(1).map(fixed);
-      if (lo === null || hi === null) throw new Error(`Unsupported: a bound of limit() in '${text}' is no fixed number, and simulators differ where the lower one is above the upper: write min(max(x, lower), upper)`);
-      if (lo > hi) throw new Error(`Unsupported: limit() in '${text}' has its lower bound ${lo} above its upper bound ${hi}, where simulators differ`);
-      return {op: 'min', args: [{op: 'max', args: [args[0], lo]}, hi]};
-    }
+    if (v === 'limit' && args.length === 3) return {op: 'min', args: [{op: 'max', args: args.slice(0, 2)}, args[2]]};
     if (v === 'limit' && args.length === 2) throw new Error(`Unsupported: limit() with 2 arguments in '${text}' is a random number in ngspice and is not defined elsewhere`);
     if (v === 'ternary_fcn' && args.length === 3) return {op: '?', args};
     if (v === 'pwr' && args.length === 2) {
