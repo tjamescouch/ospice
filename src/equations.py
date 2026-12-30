@@ -6,6 +6,7 @@ node and the rows of nothing are index `dim`, one past the unknowns, and are dro
 """
 from __future__ import annotations
 
+import decimal
 import functools
 import math
 import warnings
@@ -21,6 +22,8 @@ import models as cards
 NO_BREAKDOWN = (100.0, 0.0, 0.0)  # bv, ibv, hasBv for diode_i_z
 # An entry of the matrix this many roundings of its terms in size, or less, is worked out again from those terms.
 DOUBTFUL = 8e3
+LOST = 64.0                  # and one this many roundings of those in size, or less, may be nothing but rounding
+ROUNDINGS = 4.0              # a circuit is singular if errors of this many roundings in its values could make it so
 # What each law of sel/devices.sel returns, as (output, [(output, k), ...]): a current or charge, and its
 # slopes by the k-th control voltage. First the currents, then the charges.
 LAWS: dict[str, tuple[list, list]] = {
@@ -525,11 +528,12 @@ class Equations:
         return r1, r2, c1, c2, np.array([f[4] for f in out], dtype=np.float64)
 
     def singular(self, x: np.ndarray, t: float | None = None, tran: dict[str, Any] | None = None, held: dict[str, float] | None = None) -> bool:
-        """Whether nothing but rounding keeps the Jacobian at x from being singular; singular() in sparse.mjs is the same.
+        """Whether the Jacobian at x is singular but for rounding; singular() in sparse.mjs is the same.
 
-        It is, if every pivot left to choose is at most eps times the sizes of the terms that make it up. In the matrix
-        a node that only GMIN holds can look like that too, so such pivots are worked out again from the stamps. Where a part of
-        the circuit has no single solution but is at zero in x, nothing drives it, and rounding has made nothing up.
+        A few solves clear nearly every circuit. Elimination clears those with a pivot that rounding could not have made,
+        worked out again from the stamps, since in the matrix a node that only GMIN holds can look like nothing. What is left
+        is settled with 120 digits. Where a part of the circuit has no single solution but is at zero in x, nothing drives it,
+        and rounding has made nothing up.
         """
         n, eps = self.dim, np.finfo(float).eps
         r1, r2, c1, c2, g = self.stamps(x, t, tran, held)
@@ -573,12 +577,13 @@ class Equations:
                     continue
                 W, dv = L[left][:, r1] - L[left][:, r2], V[c1] - V[c2]
                 pivot, terms = W @ (g[:, None] * dv), abs(W) @ (abs(g)[:, None] * abs(dv))
-                sure = np.where(abs(pivot) > eps * terms, abs(pivot), 0.0)
+                sure = np.where(abs(pivot) > LOST * eps * terms, abs(pivot), 0.0)
                 if not sure.any():
                     sized = abs(V[:-1])
                     volts = sized[:self.ckt.n_nodes]
                     sized = np.where(volts.any(axis=0), np.pad(volts, ((0, n - len(volts)), (0, 0))), sized)
-                    return bool(((sized > 1e-9 * sized.max(axis=0)) & (abs(x) > 1e-9)[:, None]).any())
+                    driven = ((sized > 1e-9 * sized.max(axis=0)) & (abs(x) > 1e-9)[:, None]).any()
+                    return bool(driven) and self._one_rounding_away(r1, r2, c1, c2, g, n - len(cols) - len(open_))
                 A[np.ix_(left, open_)], size[np.ix_(left, open_)] = np.where(sure > 0.0, pivot, 0.0), 0.0
             i, j = np.unravel_index(sure.argmax(), sure.shape)
             p, k = left[i], open_[j]
@@ -590,6 +595,57 @@ class Equations:
             A[left] -= np.outer(m, A[p])
             L[left] -= np.outer(m, L[p])
         return False
+
+    def _one_rounding_away(self, r1: np.ndarray, r2: np.ndarray, c1: np.ndarray, c2: np.ndarray, g: np.ndarray, loops: int) -> bool:
+        """Whether errors of ROUNDINGS * eps in the values g could make the matrix singular: the sum of |g * d log(det) / dg| tells.
+
+        Worked out with 120 digits, since no pivot can be trusted here. Loops of sources leave that many unknowns open.
+        """
+        n, rows = self.dim, self.ckt.n_nodes
+        inexact = ~((g == np.round(g)) & ((r1 >= rows) & (r1 < n) | (c1 >= rows) & (c1 < n)))      # a source's 1 or gain of 2 has no rounding
+        with decimal.localcontext(decimal.Context(prec=120, Emin=-10**6, Emax=10**6)):
+            zero, tiny = decimal.Decimal(0), decimal.Decimal("1e-90")
+            stamps = [(*f, decimal.Decimal(v), e) for *f, v, e in zip(r1.tolist(), r2.tolist(), c1.tolist(), c2.tolist(), g.tolist(), inexact.tolist())]
+            A: list[dict[int, decimal.Decimal]] = [{} for _ in range(n + 1)]          # sparse rows; column n + 1 + r is column r of the identity
+
+            def add(row: dict[int, decimal.Decimal], c: int, v: decimal.Decimal) -> None:
+                old = row.get(c, zero)
+                new = old + v
+                if abs(new) > tiny * max(abs(old), abs(v)):
+                    row[c] = new
+                else:
+                    row.pop(c, None)
+            for a, b, c, d, v, e in stamps:
+                for r, w in ((a, v), (b, -v)):
+                    add(A[r], c, w)
+                    add(A[r], d, -w)
+                    if e:
+                        A[r][n + 1 + r] = decimal.Decimal(1)
+            for row in A:
+                row.pop(n, None)
+            left, done = set(range(n)), {}
+            while left:
+                count: dict[int, int] = {}
+                for r in left:
+                    for c in A[r]:
+                        count[c] = count.get(c, 0) + 1
+                fill = [((count[c] - 1) * len(A[r]), r, c) for r in left for c in A[r] if c < n]
+                if not fill:
+                    break
+                _, r, c = min(fill)
+                left.remove(r)
+                done[c] = r
+                for q in range(n):
+                    if q != r and c in A[q]:
+                        m = A[q].pop(c) / A[r][c]
+                        for k, v in A[r].items():
+                            if k != c:
+                                add(A[q], k, -m * v)
+            if len(left) > loops:
+                return True
+            X = lambda c, r: A[done[c]].get(n + 1 + r, zero) / A[done[c]][c] if c in done and r < n else zero
+            total = sum((abs(v * (X(c, a) - X(c, b) - X(d, a) + X(d, b))) for a, b, c, d, v, e in stamps if e), zero)
+            return total * decimal.Decimal(ROUNDINGS * np.finfo(float).eps) >= 1
 
     def limit(self, x: np.ndarray, dx: np.ndarray, pnjlim: Any) -> np.ndarray:
         """x + dx, or less of dx where it would take a junction too far, as SPICE's pnjlim has it."""

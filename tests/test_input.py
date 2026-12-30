@@ -149,6 +149,8 @@ HARD = {        # solvable, though a pivot of the matrix is all but lost in roun
     "an island that GMIN holds": ("V1 a 0 1\nR1 a 0 1k\nR2 d e 1m\nR3 e f 2m\nI1 0 d 1n", {"v(d)": 1e-9 / 3e-12, "v(f)": 1e-9 / 3e-12}, 1e-6),
     "an island of a B source": ("V1 a 0 1\nR1 a 0 1k\nB1 d e I=1e4*V(d,e)\nI1 e d 1", {"v(a)": 1.0}, 1e-9),
     "tiny and huge resistors": ("V1 a 0 1\nR1 a b 1u\nR2 b c 1e12\nR3 c 0 1e12\nR4 b 0 1", {"v(b)": 1.0, "v(c)": .5}, 2e-6),
+    "an island with a unity gain, driven": ("V1 a 0 1\nR9 a 0 1k\nR0 c b 700meg\nR1 d b 150g\nR2 e d 4g\nR3 y b 1.5u\nR4 e b 10g\nE6 e y e b 1\nI1 c b 1u",
+                                            {"v(b)": 141.55966412868645, "v(c)": -558.0497010805572, "v(e)": 137.68219626378703}, 1e-6),   # by exact fractions
     "a unity gain in an island": ("V1 a 0 1\nR0 c b 4e-5\nR1 d b 6e11\nR2 e d 1e8\nG5 0 a a c 10\nE6 e y e b 1\nR6 y b 7e-10", {"v(a)": 1.0, "i(v1)": 10.0}, 1e-9),
 }
 
