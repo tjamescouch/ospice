@@ -104,7 +104,7 @@ REFUSED = [
     ("K1 L1 L2 .9", "l1"), ("L1 b 0 1u\nK1 L1 L9 .9", "l9"), ("L1 b 0 1u\nL2 c 0 1u\nK1 L1 L2 .9 3", "3"), ("L1 b 0 1u\nL2 c 0 1u\nK1 L1 L2 1.5", "1.5"),
     ("E1 c 0 TABLE {v(a)}=(0,0) (1,1)\nR3 c 0 1", "TABLE"), ("E1 c 0 LAPLACE {v(a)} {1/s}\nR3 c 0 1", "LAPLACE"), ("E1 c 0 a 0 2 TC1=1\nR3 c 0 1", "TC1"), ("G1 c 0 a 0 2 M=2\nR3 c 0 1", "M=2"),
     ("F1 c 0 V1 2 M=2\nR3 c 0 1", "M=2"), ("E1 c 0 POLY(2) a 0 1 2\nR3 c 0 1", "POLY"), ("E1 c 0 POLY(1) a 0 2\nR3 c 0 1", "POLY"), (".ac dec 5 10 1", "rise"), (".ac dec 5 0 10", "above zero"), ("E1 c 0 a", "incomplete"), ("X1", "incomplete"), ("E1 c 0 VALUE=\nR3 c 0 1", "VALUE"),
-    ("R3 b 0 -9k\n.noise v(b) V1 dec 5 1 10", "negative resistor r3"), ("R3 b 0 1k ac=2k", "ac=2k"), ("R3 b 0 1k noisy=0", "noisy=0"), (".tran 1u 2u\n.tran 1u 4u", "second .tran"), (".dc V1 0 1 .1\n.dc V1 0 2 .1", "second .dc"), (".ac dec 5 1 10\n.ac dec 5 1 10", "second .ac"),
+    (".sens v(0)", "v(0)"), (".noise v(gnd) V1 dec 5 1 10", "v(0)"), ("R3 b 0 -9k\n.noise v(b) V1 dec 5 1 10", "negative resistor r3"), ("R3 b 0 1k ac=2k", "ac=2k"), ("R3 b 0 1k noisy=0", "noisy=0"), (".tran 1u 2u\n.tran 1u 4u", "second .tran"), (".dc V1 0 1 .1\n.dc V1 0 2 .1", "second .dc"), (".ac dec 5 1 10\n.ac dec 5 1 10", "second .ac"),
     (".noise v(b) V1 dec 5 1 10\n.noise v(a) V1 dec 5 1 10", "second .noise"), (".sens v(a)\n.sens v(b)", "second .sens"), (".end\nR3 b 0 1k", "after .end: R3"),
     ("R1 a 0 5", "r1"), ("D1 b 0 DM\n.model DM D(BFF=1)", "BFF"), ("Q1 b b 0 QM\n.model QM NPN(TBF1=1m)", "TBF1"), ("J1 b 0 0 JM\n.model JM NJF(VTOTC=1m)", "VTOTC"),
     ("M1 b b 0 0 MM\n.model MM NMOS(THETA=.1)", "THETA"), ("S1 b 0 a 0 SM\n.model SM SW(VON=1)", "VON"), ("D1 b 0 DM\n.model DM D(IS=1n junk)", "junk"),
@@ -124,6 +124,82 @@ def test_a_negative_resistor_by_hand():
         status, detail, ours = corpus.engine(command, f"* by hand\nV1 a 0 1\nR1 a b 1k\nR2 b 0 -3k\nI1 0 c 1\nR3 c 0 -1e-20\n.op\n.sens v(b)\n.end\n")
         assert status == "ok", (name, detail)
         assert abs(ours["op"][1]["v(b)"][0] - 1.5) < 1e-9 and -1e-14 < ours["op"][1]["v(c)"][0] < 0, name
+
+
+SINGULAR = {
+    "a ladder": "V1 a 0 1\nR1 a b 1k\nR2 b c -3k\nR3 c 0 2k",
+    "one node": "I1 0 b 1m\nR1 b 0 1.1k\nR2 b 0 2.2k\nR3 b 0 -733.3333333333334",
+    "exactly zero": "V1 a 0 1\nR1 a b 1k\nR2 b 0 -1k",
+    "beside a floating island": "V1 a 0 1\nR1 a b 1k\nR2 b c -3k\nR3 c 0 2k\nR4 d e 1u\nI1 d e 1m",
+    "beside a diode": "V1 a 0 1\nR1 a b 1k\nR2 b c -3k\nR3 c 0 2k\nR4 a d 1k\nD1 d 0 DM\n.model DM D(IS=1e-14)",
+    "through a source": "V1 a 0 1\nR1 a b 1k\nV2 b x 0\nR2 x c -3k\nR3 c 0 2k",
+    "a controlled source": "V1 a 0 1\nR1 a b 1.1k\nR2 b 0 2.2k\nG1 b 0 b 0 -1.3636363636363637m",
+}
+
+
+@pytest.mark.parametrize("what", SINGULAR)
+def test_singular_equations_are_refused(what):
+    """Rounding leaves a pivot of 1e-19 S or so here, and 1e15 V as the answer, unless it is called what it is."""
+    for card in (".op", ".tran 1u 10u uic"):
+        for name, command in corpus.ENGINES.items():
+            status, detail, _ = corpus.engine(command, f"* singular\n{SINGULAR[what]}\n{card}\n.end\n")
+            assert status == "unsolved" and ("no single solution" in detail or "D1" in SINGULAR[what]), (name, card, status, detail)
+
+
+HARD = {        # solvable, though a pivot of the matrix is all but lost in rounding
+    "nearly singular": ("V1 a 0 1\nR1 a b 1k\nR2 b c -3k\nR3 c 0 2000.000002", {"v(b)": -499999999.0, "v(c)": 1000000001.0}, 1e-6),
+    "an island that GMIN holds": ("V1 a 0 1\nR1 a 0 1k\nR2 d e 1m\nR3 e f 2m\nI1 0 d 1n", {"v(d)": 1e-9 / 3e-12, "v(f)": 1e-9 / 3e-12}, 1e-6),
+    "an island of a B source": ("V1 a 0 1\nR1 a 0 1k\nB1 d e I=1e4*V(d,e)\nI1 e d 1", {"v(a)": 1.0}, 1e-9),
+    "tiny and huge resistors": ("V1 a 0 1\nR1 a b 1u\nR2 b c 1e12\nR3 c 0 1e12\nR4 b 0 1", {"v(b)": 1.0, "v(c)": .5}, 2e-6),
+    "an island with a unity gain, driven": ("V1 a 0 1\nR9 a 0 1k\nR0 c b 700meg\nR1 d b 150g\nR2 e d 4g\nR3 y b 1.5u\nR4 e b 10g\nE6 e y e b 1\nI1 c b 1u",
+                                            {"v(b)": 141.55966412868645, "v(c)": -558.0497010805572, "v(e)": 137.68219626378703}, 1e-6),   # by exact fractions
+    "a unity gain in an island": ("V1 a 0 1\nR0 c b 4e-5\nR1 d b 6e11\nR2 e d 1e8\nG5 0 a a c 10\nE6 e y e b 1\nR6 y b 7e-10", {"v(a)": 1.0, "i(v1)": 10.0}, 1e-9),
+}
+
+
+@pytest.mark.parametrize("what", HARD)
+def test_equations_that_are_nearly_singular_are_solved(what):
+    parts, answers, tol = HARD[what]
+    for name, command in corpus.ENGINES.items():
+        status, detail, ours = corpus.engine(command, f"* hard\n{parts}\n.op\n.end\n")
+        assert status == "ok", (name, detail)
+        for key, value in answers.items():
+            assert abs(ours["op"][1][key][0] - value) <= tol * abs(value), (name, key, ours["op"][1][key][0], value)
+
+
+def test_a_transient_that_needs_no_operating_point():
+    """-3k and 2k across a capacitor fed by 1k: no DC solution, but with uic the capacitor takes 1 mA and nothing takes it away."""
+    for name, command in corpus.ENGINES.items():
+        status, detail, ours = corpus.engine(command, "* integrator\nV1 a 0 1\nR1 a b 1k\nR2 b c -3k\nR3 c 0 2k\nC1 b 0 1u\n.tran 10u 1m uic\n.end\n")
+        assert status == "ok", (name, detail)
+        assert abs(ours["tran"][1]["v(b)"][-1] - 1.0) < 1e-3, name
+
+
+def workbench(deck, get):
+    code = f"import {{simulate}} from './viewer/spice.mjs'; const r = simulate({json.dumps(deck)}); console.log(JSON.stringify({get}));"
+    return json.loads(subprocess.run(["node", "--input-type=module", "-e", code], text=True, capture_output=True, check=True, cwd=str(ospice.HERE)).stdout)
+
+
+def test_the_workbench_has_noise_without_a_voltage_source():
+    """4 k T R from 10 Hz to 1 MHz: 4.071 uV of 1k at 27 C. There is no input to refer it to."""
+    noise = workbench("* current\nI1 0 b 1m\nR1 b 0 1k\n.op\n.end\n", "r.autoNoise")
+    assert abs(noise["integratedRmsV"] / math.sqrt(4 * 1.380649e-23 * 300.15 * 1e3 * (1e6 - 10)) - 1) < 1e-5 and noise["inoise"] is None
+
+
+def test_the_workbench_shows_the_current_of_a_negative_resistor():
+    """1.5 V across -3k is -0.5 mA. Read as 1e-15 ohm, as sizes near zero are, it would be 1.5e15 A."""
+    devices = workbench("* devices\nV1 a 0 1\nR1 a b 1k\nR2 b 0 -3k\n.op\n.end\n", "r.op.devices")
+    assert abs(devices["r2"]["i"] + .5e-3) < 1e-12 and abs(devices["r2"]["v"] - 1.5) < 1e-9 and abs(devices["r2"]["p"] + .75e-3) < 1e-12
+
+
+def test_a_coil_across_a_source_needs_uic():
+    """The current around the loop has no single value at DC, so no operating point is made up. It has one from a start at zero."""
+    deck = "* loop\nV1 a 0 SIN(0 1 1k)\nL1 a 0 1m\nR1 a 0 1k\nV2 c 0 5\nR2 c b 1k\nR3 b 0 1k\n.tran 10u 1m%s\n.end\n"
+    for name, command in corpus.ENGINES.items():
+        status, detail, _ = corpus.engine(command, deck % "")
+        assert status == "unsolved" and re.search(r"at i\((l1|v1)\):", detail), (name, detail)
+        status, detail, ours = corpus.engine(command, deck % " uic")
+        assert status == "ok" and max(abs(ours["tran"][1]["v(b)"][1:] - 2.5)) < 1e-9, (name, detail)
 
 
 def test_a_refusal_gives_the_line():

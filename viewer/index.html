@@ -944,7 +944,7 @@ function drawCurrentView() {
         g.fillText((it.norm >= 0 ? '+' : '') + fmtEng(it.norm, 'V'), midX + bw + (bw >= 0 ? 6 * dpr : -6 * dpr), y);
       });
     }
-    readoutEl.textContent = `Node v(${nz?.outNode || sn?.outNode || 'out'})\nIntegrated RMS Noise = ${nz ? fmtEng(nz.integratedRmsV, 'Vrms') : 'none: a resistor is negative'}\nDC V(out) = ${fmtEng(sn?.vOut ?? 0, 'V')}`;
+    readoutEl.textContent = `Node v(${nz?.outNode || sn?.outNode || 'out'})\nIntegrated RMS Noise = ${nz ? fmtEng(nz.integratedRmsV, 'Vrms') : currentRes.autoNoise === null ? 'none: a resistor is negative' : 'none: the only node is ground'}\nDC V(out) = ${fmtEng(sn?.vOut ?? 0, 'V')}`;
     return;
   }
 

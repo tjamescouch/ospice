@@ -65,6 +65,11 @@ try {
   p.view('sens'); await p.see('noise and sensitivity', '#signals', q);
   await p.see('sensitivity readout', '#readout', '');
 
+  p = await open('* only a current\nI1 0 b 1m\nR1 b 0 1k\n.op\n.end\n');
+  p.view('sens'); await p.see('noise without a voltage source', '#readout', 'Noise = 4.07', 'Vrms');
+  p = await open('* only ground\nR1 0 0 1k\n.op\n.end\n');
+  p.view('sens'); await p.see('noise without a node', '#readout', 'none: the only node is ground');
+
   p = await open(`* sens\n${RC}\n.op\n.sens v(${q})\n.end\n`);
   out['.sens last'] = drawn();
   p.view('sens'); await p.see('sensitivity alone', '#signals', q);
