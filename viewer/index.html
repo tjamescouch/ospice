@@ -173,7 +173,7 @@ footer{display:flex;align-items:center;justify-content:space-between;padding:0 1
 
 <script type="module">
 import {simulate, computeFFT, parseDeck, useDigital} from './spice.mjs';
-import {Schematic} from './schematic.mjs';
+import {Schematic, escHtml} from './schematic.mjs';
 import {PALETTE} from './deckedit.mjs';
 import {openDevice, openRun} from './solver.mjs';
 import {setValues, spiceNumber} from './deckedit.mjs';
@@ -497,10 +497,10 @@ function fmtEng(v, unit = '') {
 function renderOpAndDevices() {
   const op = currentRes?.op;
   if (!op) { opBox.innerHTML = ''; return; }
-  const nodeRows = Object.entries(op.values).map(([k, v]) => `<tr><td>${k}</td><td class="r">${fmtEng(v, k.startsWith('i(') ? 'A' : 'V')}</td></tr>`).join('');
+  const nodeRows = Object.entries(op.values).map(([k, v]) => `<tr><td>${escHtml(k)}</td><td class="r">${fmtEng(v, k.startsWith('i(') ? 'A' : 'V')}</td></tr>`).join('');
   const devRows = Object.entries(op.devices || {}).map(([name, d]) => {
     const extra = d.gm !== undefined ? `gm=${fmtEng(d.gm, 'S')}` : d.gd !== undefined ? `gd=${fmtEng(d.gd, 'S')}` : '';
-    return `<tr><td>${name.toUpperCase()} (${d.kind})</td><td class="r">${fmtEng(d.i ?? 0, 'A')}</td><td class="r">${fmtEng(Math.abs(d.p ?? 0), 'W')}</td><td class="r" style="color:#888">${extra}</td></tr>`;
+    return `<tr><td>${escHtml(name.toUpperCase())} (${d.kind})</td><td class="r">${fmtEng(d.i ?? 0, 'A')}</td><td class="r">${fmtEng(Math.abs(d.p ?? 0), 'W')}</td><td class="r" style="color:#888">${extra}</td></tr>`;
   }).join('');
   opBox.innerHTML = `
     <div style="color:#666;margin-bottom:4px;letter-spacing:.8px">NODES &amp; BRANCHES</div>
@@ -625,7 +625,7 @@ function renderSignalChips() {
   }
   if (viewMode === 'sens') {
     const sn = currentRes?.sens || currentRes?.autoSens;
-    signalsEl.innerHTML = `<span style="color:#aaa">Adjoint MNA Transpose Solve (Jᵀ λ = e_out) on node <b>v(${sn?.outNode || 'out'})</b> · Top: Thermal + Shot Noise Density · Bottom: Normalized Component Sensitivity p·∂V/∂p</span>`;
+    signalsEl.innerHTML = `<span style="color:#aaa">Adjoint MNA Transpose Solve (Jᵀ λ = e_out) on node <b>v(${escHtml(sn?.outNode || 'out')})</b> · Top: Thermal + Shot Noise Density · Bottom: Normalized Component Sensitivity p·∂V/∂p</span>`;
     return;
   }
   const names = activeTraceList(currentRes?.primary);
@@ -652,7 +652,7 @@ function renderSignalChips() {
     chip.tabIndex = 0;
     chip.setAttribute('aria-pressed', String(isVis));
     chip.title = 'Click to solo probe · Shift+Click to toggle channel';
-    chip.innerHTML = `<span class="swatch" style="background:${st.color}"></span>${name}`;
+    chip.innerHTML = `<span class="swatch" style="background:${st.color}"></span>${escHtml(name)}`;
     chip.onclick = e => applyProbeSelection(name, e.shiftKey);
     chip.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); applyProbeSelection(name, e.shiftKey); } };
     signalsEl.appendChild(chip);
@@ -892,7 +892,7 @@ function drawCurrentView() {
       g.save(); g.fillStyle = '#fff'; g.shadowColor = '#fff'; g.shadowBlur = 12 * dpr;
       g.beginPath(); g.arc(bx, by, 3.2 * dpr, 0, Math.PI * 2); g.fill(); g.restore();
     }
-    if (scopeScaleReadout) scopeScaleReadout.innerHTML = `X–Y LISSAJOUS · X(<b>${kx}</b>) <b>${fmtEng((xMax - xMin) / SCOPE_X_DIVS, 'V')}/div</b> · Y(<b>${ky}</b>) <b>${fmtEng((yMax - yMin) / SCOPE_Y_DIVS, 'V')}/div</b>`;
+    if (scopeScaleReadout) scopeScaleReadout.innerHTML = `X–Y LISSAJOUS · X(<b>${escHtml(kx)}</b>) <b>${fmtEng((xMax - xMin) / SCOPE_X_DIVS, 'V')}/div</b> · Y(<b>${escHtml(ky)}</b>) <b>${fmtEng((yMax - yMin) / SCOPE_Y_DIVS, 'V')}/div</b>`;
     readoutEl.textContent = `Phase Portrait\nX = ${kx}\nY = ${ky}`;
     return;
   }
@@ -984,7 +984,7 @@ function drawCurrentView() {
       strokePhosphor(g, dpr, st.color, (isHot ? 2.0 : 1.55) * dpr, dash, dim);
     });
     g.restore();
-    if (scopeScaleReadout) scopeScaleReadout.innerHTML = `${hovSig ? `PROBE ▸ <b>${hovSig}</b> &nbsp;│&nbsp; ` : ''}AC BODE · <b>${fmtEng(f0, 'Hz')} – ${fmtEng(f1, 'Hz')}</b>`;
+    if (scopeScaleReadout) scopeScaleReadout.innerHTML = `${hovSig ? `PROBE ▸ <b>${escHtml(hovSig)}</b> &nbsp;│&nbsp; ` : ''}AC BODE · <b>${fmtEng(f0, 'Hz')} – ${fmtEng(f1, 'Hz')}</b>`;
 
     const primarySig = names[0] || Object.keys(p.magDb)[0];
     const idxAt = frac => Math.max(0, Math.min(p.freq.length - 1, Math.round(frac * (p.freq.length - 1))));
@@ -1133,8 +1133,8 @@ function drawCurrentView() {
   lastScopeGeom = {pad, pw, ph, yMin, yMax, rawYMin, rawYMax};
 
   if (scopeScaleReadout) {
-    const probePrefix = hovLabel ? `PROBE ▸ <b>${hovLabel}</b> &nbsp;│&nbsp; ` : '';
-    const chStr = names.slice(0, 2).map((n, i) => `CH${i + 1}(<b>${n}</b>) <b>${fmtEng(effVDiv, 'V')}/div</b>`).join(' · ');
+    const probePrefix = hovLabel ? `PROBE ▸ <b>${escHtml(hovLabel)}</b> &nbsp;│&nbsp; ` : '';
+    const chStr = names.slice(0, 2).map((n, i) => `CH${i + 1}(<b>${escHtml(n)}</b>) <b>${fmtEng(effVDiv, 'V')}/div</b>`).join(' · ');
     scopeScaleReadout.innerHTML = `${probePrefix}${chStr || 'CH1 <b>—</b>'} &nbsp;│&nbsp; ${p.kind === 'tran' ? 'TIME' : 'SWEEP'} <b>${fmtEng((xMax - xMin) / SCOPE_X_DIVS, xUnit)}/div</b>${p.kind === 'tran' && tMode !== 'free' ? ` &nbsp;│&nbsp; TRIG <b>${fmtEng(trigLevel, 'V')}</b>` : ''}`;
   }
   if (scopeTrigBadge && p.kind === 'tran') {
@@ -1213,8 +1213,7 @@ function populateXYSelectors() {
   const tr = currentRes?.primary?.traces;
   if (!tr) return;
   const keys = Object.keys(tr);
-  xyX.innerHTML = keys.map(k => `<option value="${k}">${k}</option>`).join('');
-  xyY.innerHTML = keys.map(k => `<option value="${k}">${k}</option>`).join('');
+  for (const list of [xyX, xyY]) list.replaceChildren(...keys.map(k => new Option(k, k)));
   if (keys.length >= 2) { xyX.value = keys[0]; xyY.value = keys.includes('v(out)') ? 'v(out)' : keys[1]; }
 }
 
@@ -1249,8 +1248,8 @@ function runDeck() {
 }
 
 function renderOptimize(text, res) {
-  const parts = Object.entries(res.values).map(([k, v]) => `<tr><td>${k.toUpperCase()}</td><td class="r">${spiceNumber(v)}</td></tr>`).join('');
-  const goals = res.targets.map(t => `<tr><td>${t.target.replace('<', '&lt;')}</td><td class="r">${Number(t.got.toPrecision(6))}</td><td class="r" style="color:${t.met ? '#e5e5e5' : '#f87171'}">${t.met ? 'met' : 'MISSED'}</td></tr>`).join('');
+  const parts = Object.entries(res.values).map(([k, v]) => `<tr><td>${escHtml(k.toUpperCase())}</td><td class="r">${spiceNumber(v)}</td></tr>`).join('');
+  const goals = res.targets.map(t => `<tr><td>${escHtml(t.target)}</td><td class="r">${Number(t.got.toPrecision(6))}</td><td class="r" style="color:${t.met ? '#e5e5e5' : '#f87171'}">${t.met ? 'met' : 'MISSED'}</td></tr>`).join('');
   optBox.innerHTML = `
     <div style="color:#666;margin-bottom:4px;letter-spacing:.8px">SIZED PARTS · ${res.evaluations} EVALUATIONS, ${res.starts} START${res.starts > 1 ? 'S' : ''}</div>
     <table>${parts}</table>
