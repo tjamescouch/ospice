@@ -1,0 +1,75 @@
+<!doctype html>
+<meta charset="utf-8"><title>ospice: names from a link</title>
+<body style="margin:0">
+<script type="module">
+// Opened by chrome.py. Opens the viewer from share links whose decks carry names written as markup, goes through every view that
+// shows them, and posts what turned into an element, what ran, and where the name was not shown as it is written.
+// A part's name holds no =, which the netlist editor takes for a value.
+const PART = '<img>', BAD = '<img/src="x"onerror=ran=1>', QUOTE = '"><img/src="x"onerror=ran=1>', n = `n${BAD}`, q = `q${QUOTE}`;
+const RC = `V1 ${n} 0 SIN(0 1 1k) AC 1\nR${PART} ${n} ${q} 1k\nC1 ${q} 0 1u`;
+const wait = ms => new Promise(r => setTimeout(r, ms)), out = {};
+const same = (text, ...names) => names.every(s => text.toLowerCase().includes(s.toLowerCase()));
+
+async function open(deck) {
+  const f = document.createElement('iframe');
+  f.style.cssText = 'width:1280px;height:900px;border:0';
+  f.src = `/viewer/index.html#deck=${encodeURIComponent(deck)}`;
+  document.body.replaceChildren(f);
+  await new Promise(r => { f.onload = r; });
+  const w = f.contentWindow, d = w.document, $ = s => d.querySelector(s);
+  await wait(300);
+  // What a view shows: the names as text, and no element made of one.
+  const see = async (where, sel, ...names) => {
+    await wait(120);
+    const text = [...d.querySelectorAll(sel)].map(e => e.textContent).join('\n');
+    out[where] = w.ran ? 'a name ran as script' : d.querySelector('img') ? 'a name became an element' : same(text, ...names) || `not shown: ${text.slice(0, 400)}`;
+    d.querySelectorAll('img').forEach(e => e.remove()); delete w.ran;
+  };
+  const view = v => $(`[data-view=${v}]`).click();
+  const over = (sel, type = 'pointermove') => { const b = $(sel).getBoundingClientRect(); $(sel).dispatchEvent(new w.PointerEvent(type, {clientX: b.x + b.width / 2, clientY: b.y + b.height / 2, bubbles: true, pointerId: 1})); };
+  return {w, d, $, see, view, over};
+}
+try {
+  let p = await open(`* t${BAD}\n${RC}\n.op\n.tran 10u 2m\n.end\n`);
+  await p.see('trace chips', '#signals', n, q);
+  await p.see('scope bar', '#scopeScaleReadout', n, q);
+  await p.see('operating point', '#op-box', n, q, `R${PART}`);
+  await p.see('X-Y choices', '#xyX', n, q);
+  out['X-Y values'] = [...p.$('#xyY').options].every(o => o.value === o.textContent);
+  await p.see('schematic', '#schem-box svg', n, q, `R${PART}`);
+  p.over('[data-part] rect');
+  await p.see('part inspector', '#schem-inspector-tip', n);
+  await p.see('scope bar, a part pointed at', '#scopeScaleReadout', 'PROBE', n);
+  p.$('[data-pin="r<img> 0"]').dispatchEvent(new p.w.FocusEvent('focus'));
+  await p.see('node inspector', '#schem-inspector-tip', n);
+  await p.see('scope bar, a node pointed at', '#scopeScaleReadout', `PROBE ▸ v(${n})`);
+  p.view('xy'); await p.see('X-Y bar', '#scopeScaleReadout', 'LISSAJOUS', n);
+  await p.see('X-Y readout', '#readout', n);
+  p.view('fft'); await p.see('spectrum', '#readout', n);
+
+  p = await open(`* ac\n${RC}\n.ac dec 10 10 100k\n.end\n`);
+  await p.see('Bode chips', '#signals', n, q);
+  p.over('[data-part] rect');
+  await p.see('Bode bar, a part pointed at', '#scopeScaleReadout', 'PROBE', '<img');
+
+  p = await open(`* noise\n${RC}\n.noise v(${q}) V1 dec 10 10 100k\n.end\n`);
+  p.view('sens'); await p.see('noise and sensitivity', '#signals', q);
+  await p.see('sensitivity readout', '#readout', '');
+
+  p = await open(`* dc\nV${PART} ${n} 0 1\nR1 ${n} 0 1k\n.dc V${PART} 0 1 0.1\n.end\n`);
+  await p.see('sweep', '#signals', n);
+
+  p = await open(`* size\nV1 a 0 1\nR1 a ${n} 1k\nR2 ${n} 0 1k\n.op\n.optimize R2(1..100k) target dc(v(${n}))=0.25\n.end\n`);
+  for (let i = 0; i < 100 && !p.$('#keepBtn') && !/ERROR/.test(p.$('#ledger').textContent); i++) await wait(100);
+  await p.see('sized parts', '#opt-box', n);
+
+  for (const [what, card] of Object.entries({
+    'error, a model': `D1 a 0 M${BAD}`, 'error, a value': `R2 a 0 ${BAD}`, 'error, a card': `R2 a 0 1k\n.${BAD} 1`,
+    'error, a node': `R2 a 0 1k\n.noise v(${n}) V1 dec 10 1 1k`, 'error, a target': `R2 a 0 1k\n.optimize R2(1..2) target dc(v(${n}))=1`,
+  })) {
+    p = await open(`* wrong\nV1 a 0 1\nR1 a 0 1k\n${card}\n.op\n.end\n`);
+    await p.see(what, '#ledger', '');
+  }
+} catch (e) { out.error = `${e.message} ${e.stack}`; }
+await fetch('/result', {method: 'POST', body: JSON.stringify({places: out})});
+</script>

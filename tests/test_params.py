@@ -28,6 +28,7 @@ RUNS = {
     "one of them given": CELL + "X1 b S R=2k\n.op",
     "the other given": CELL + "X1 b S K = 5k\n.op",
     "given as an expression": ".param z=2k\n" + CELL + "X1 b S R={z * 2}\nX2 a S R=z K='z+1'\n.op",
+    "a negative resistor": ".param r=3k\nV1 a 0 1\nR1 a b 1k\nR2 b 0 {-r}\nX1 b c S\nR3 c 0 9k\n.subckt S p q g=-1\nR1 p q {g * 2k}\n.ends\n.op\n.dc V1 -1 1 .5",
     "given under its own name": ".param R=3k\n" + CELL + "X1 b S R={R}\n.op",
     "PARAMS:": CELL.replace("p R", "p PARAMS: R") + "X1 b S PARAMS: R=2k\n.op",
     ".param in one": ".param g=4k\n.subckt S p\n.param h={g*2} g=2k\nR1 p 0 {h}\n.ends\nV1 a 0 3\nR0 a b 1k\nX1 b S\nR9 a 0 {g}\n.op",
@@ -39,6 +40,13 @@ RUNS = {
     "a model of each": ".subckt S p i=1e-14\nD1 p 0 DD\nQ1 p p 0 QQ\n.model DD D(IS={i})\n.model QQ NPN(IS={i/10} BF='i*1e16')\n.ends\nV1 a 0 3\nR0 a b 1k\nX1 b S\nR2 a c 1k\nX2 c S i=1e-10\n.op",
     "a model that hides one outside": ".model DD D(IS=1e-9)\n.subckt S p\nD1 p 0 DD\n.model DD D(IS=1e-14)\n.ends\nV1 a 0 3\nR0 a b 1k\nX1 b S\nR2 a c 1k\nD2 c 0 DD\n.op",
 }
+
+
+def test_a_value_on_an_x_line_is_the_callers():
+    """On purpose: r and k in {r*k} are the 10 and 2 of the deck. ngspice takes the k that the subcircuit has as well, and makes 10 ohm of it."""
+    deck = "t\n.param r=10 k=2\nI1 0 o 1\nX1 o 0 s r={r*k}\n.subckt s a b r=1 k=1\nR1 a b {r}\n.ends\n.op\n.end\n"
+    for command in corpus.ENGINES.values():
+        assert corpus.engine(command, deck)[2]["op"][1]["v(o)"][0] == pytest.approx(20, rel=1e-9)
 
 
 def test_where_braces_part_from_ngspice():
