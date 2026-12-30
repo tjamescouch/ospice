@@ -252,6 +252,7 @@ const minus = a => ({m: -a.m, e: a.e});
 // Whether errors of ROUNDINGS * eps in the values g could make the matrix singular: the sum of |g * d log(det) / dg| tells.
 // Loops of sources leave that many unknowns open.
 export function oneRoundingAway(n, nodes, flows, loops) {
+  for (let f = 4; f < flows.length; f += 5) if (!Number.isFinite(flows[f])) return true;
   const zero = {m: 0n, e: 0}, at = i => (i < 0 ? n : i), stamps = [];
   const A = Array.from({length: n + 1}, () => new Map()); // sparse rows; column n + 1 + r is column r of the identity
   const add = (row, c, v) => { const sum = plus(row.get(c) ?? zero, v); if (sum.m) row.set(c, sum); else row.delete(c); };
