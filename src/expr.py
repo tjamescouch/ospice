@@ -8,6 +8,7 @@ And of {expressions} and .param, whose names and numbers are known before anythi
     number("2 * r + 1k", params)
 
 viewer/expr.mjs is the same in JavaScript. Functions, grouping and corner cases are ngspice's, which differ between the two.
+if() is LTspice's and PSpice's, where those agree, and limit(x, lo, hi) is min(max(x, lo), hi), as in LTspice.
 """
 from __future__ import annotations
 
@@ -146,6 +147,14 @@ def parse(text: str, params: dict[str, float], constant: bool = False) -> Any:
         need(")")
         if v in ("min", "max") and len(args) == 2 or (v in FN1 or constant and v in CONSTANT) and len(args) == 1:
             return (v, *args)
+        if v == "if" and len(args) == 3:
+            if not _boolean(args[0]):
+                raise ValueError(f"Unsupported: the condition of if() in {text!r} is no comparison, and simulators differ on which numbers are true: write it as one, such as v(a) > 0.5")
+            return ("?", *args)
+        if v == "limit" and len(args) == 3:
+            return ("min", ("max", *args[:2]), args[2])
+        if v == "limit" and len(args) == 2:
+            raise ValueError(f"Unsupported: limit() with 2 arguments in {text!r} is a random number in ngspice and is not defined elsewhere")
         if v == "ternary_fcn" and len(args) == 3:
             return ("?", *args)
         if v == "pwr" and len(args) == 2:
@@ -166,6 +175,28 @@ def probes(e: Any) -> list[tuple[str, str, str | None]]:
     if not isinstance(e, tuple):
         return []
     return [e[1:]] if e[0] == "probe" else [p for a in e[1:] for p in probes(a)]
+
+
+def _fixed(e: Any) -> float | None:
+    """The value of an expression that reads nothing, else None."""
+    try:
+        return evaluate(e, lambda kind, name: math.nan, math.nan)[0] if not _reads(e) else None
+    except ArithmeticError:
+        return None
+
+
+def _reads(e: Any) -> bool:
+    return isinstance(e, tuple) and (e[0] in ("probe", "time") or any(map(_reads, e[1:])))
+
+
+def _boolean(e: Any) -> bool:
+    """Whether e is true or false alike where any number but 0 is true (ngspice) and where one above 0.5 is (LTspice)."""
+    if not _reads(e):
+        v = _fixed(e)
+        return v is not None and (v == 0.0 or v > 0.5)
+    if e[0] in ("&&", "||", "!"):
+        return all(map(_boolean, e[1:]))
+    return e[0] in ("==", "!=", "<>", "<", ">", "<=", ">=") or e[0] == "?" and all(map(_boolean, e[2:]))
 
 
 Slopes = dict[tuple[str, str], float]

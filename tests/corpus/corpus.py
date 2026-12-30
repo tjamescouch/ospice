@@ -181,6 +181,9 @@ def prepare(read, path: str) -> str:
 LOOSE = re.compile(r"\b(reltol|abstol|vntol|trtol|chgtol|pivtol|pivrel|itl\d|temp|tnom|acct|list|node|opts|nopage|nomod)\b(\s*=\s*\S+)?", re.I)
 
 
+FOREIGN = {"if": ".func if(c,a,b) {ternary_fcn(c,a,b)}", "limit": ".func limit(x,a,b) {min(max(x,a),b)}"}
+
+
 def oracle(deck: str, refine: int) -> dict[str, dict[str, np.ndarray]]:
     """The deck's own temperature, start time, step limit and UIC, with tight tolerances and at least `refine` steps to a tstep."""
     lines, temp, tnom = deck.split("\n"), 27.0, 27.0
@@ -194,6 +197,8 @@ def oracle(deck: str, refine: int) -> dict[str, dict[str, np.ndarray]]:
     tran = re.search(r"^\.tran\b", deck, flags=re.I | re.M)
     tols = "reltol=1e-6 abstol=1e-10 vntol=1e-8" if tran else "reltol=1e-7 abstol=1e-15 vntol=1e-11"
     out = [lines[0], f".options {tols} trtol=1 itl1=500 itl2=500 itl4=200 temp={matched(temp):.12g} tnom={matched(tnom):.12g}"]
+    # ngspice has no if(), and its limit() is a random number: these are those of LTspice and PSpice, as its manual writes them (12.11).
+    out += [card for name, card in FOREIGN.items() if re.search(rf"(?<![\w.]){name}\s*\(", deck, flags=re.I) and not re.search(rf"^\.func\s+{name}\b", deck, flags=re.I | re.M)]
     for ln in lines[1:]:
         word = (ln.split() or [""])[0].lower()
         if word == ".temp":
