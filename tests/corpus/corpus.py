@@ -46,6 +46,7 @@ ANALYSES = ("op", "dc", "ac", "tran", "noise")
 # unsolved  it read the deck and found no solution
 # crash     any other error            timeout   no answer in SECONDS
 ANOTHER = "another valid point"
+NEARER = "ngspice agrees once it is asked nearer to one time or value"
 STATUSES = ("ok", "wrong", "refused", "unsolved", "crash", "timeout")
 
 
@@ -241,8 +242,8 @@ def our_name(vector: str) -> str | None:
     return f"{m[1]}({''.join(f'{x[1:]}_' for x in inside)}{last})" if all(x.startswith("x") for x in inside) else None
 
 
-def gaps(kind: str, x, traces: dict, ref: dict) -> list[tuple[float, str]]:
-    """(error / limit, what) for every vector, worst first."""
+def gaps(kind: str, x, traces: dict, ref: dict) -> list[tuple[float, str, float]]:
+    """(error / limit, what, where on the x axis) for every vector, worst first."""
     found = []
     if kind == "noise":
         pairs = [(k, k + "_spectrum") for k in ("onoise", "inoise")]
@@ -251,18 +252,18 @@ def gaps(kind: str, x, traces: dict, ref: dict) -> list[tuple[float, str]]:
     if kind in ("ac", "noise"):
         f = ref["frequency"].real
         if len(f) != len(x) or not np.allclose(f, x, rtol=1e-9, atol=0):
-            return [(np.inf, f".{kind}: {len(x)} frequencies, ngspice {len(f)}")]
+            return [(np.inf, f".{kind}: {len(x)} frequencies, ngspice {len(f)}", np.nan)]
     for name, theirs in pairs:
         r = ref[theirs]
         if name not in traces:
             if name.startswith("i("):       # a current that ospice does not report
                 continue
-            return [(np.inf, f".{kind}: no {name}")]
+            return [(np.inf, f".{kind}: no {name}", np.nan)]
         v = np.asarray(traces[name])
         if kind == "tran":
             inside = np.asarray(x) >= ref["time"][0] - 1e-15
             if not inside.any() or x[-1] < ref["time"][-1] * (1 - 1e-6):
-                return [(np.inf, ".tran: other times")]
+                return [(np.inf, ".tran: other times", np.nan)]
             v, r = v[inside], np.interp(np.asarray(x)[inside], ref["time"], r)
             # An edge that both draw at one time may fall on either side of it, by rounding alone.
             near = 1e-9 * ref["time"][-1]
@@ -272,12 +273,13 @@ def gaps(kind: str, x, traces: dict, ref: dict) -> list[tuple[float, str]]:
             err, lim = np.abs(v - r), TRAN_REL * np.max(np.abs(ref[theirs])) + FLOOR
         else:
             if len(v) != len(r):
-                return [(np.inf, f".{kind}: {len(v)} points, ngspice {len(r)}")]
+                return [(np.inf, f".{kind}: {len(v)} points, ngspice {len(r)}", np.nan)]
             err, lim = np.abs(v - r), REL * np.abs(r) + (0.0 if kind == "noise" else FLOOR)
         ratio = np.where(np.isfinite(err), err / np.maximum(lim, 1e-300), np.inf)
         j = int(np.argmax(ratio))
-        found.append((float(ratio[j]), f".{kind} {name}[{j}] {v[j]:.6g}, ngspice {r[j]:.6g}"))
-    return sorted(found, reverse=True) or [(np.inf, f".{kind}: nothing to compare")]
+        where = np.asarray(x)[inside] if kind == "tran" else x
+        found.append((float(ratio[j]), f".{kind} {name}[{j}] {v[j]:.6g}, ngspice {r[j]:.6g}", float(where[j]) if where is not None else np.nan))
+    return sorted(found, reverse=True) or [(np.inf, f".{kind}: nothing to compare", np.nan)]
 
 
 def settled(deck: str, coarse: dict, fine: dict) -> None:
@@ -287,7 +289,7 @@ def settled(deck: str, coarse: dict, fine: dict) -> None:
         t = coarse["tran"]["time"]
         x = np.append(np.arange(t[0], t[-1], ospice.parse_val(m[1])), t[-1])
         names = {our_name(k): np.interp(x, t, v) for k, v in coarse["tran"].items() if our_name(k)}
-        ratio, what = gaps("tran", x, names, fine["tran"])[0]
+        ratio, what, _ = gaps("tran", x, names, fine["tran"])[0]
         if not ratio <= 0.5:
             raise CorpusError(f"ngspice disagrees with itself when its step changes: {what}")
 
@@ -321,9 +323,40 @@ def reference(deck: str) -> dict[str, dict[str, np.ndarray]]:
     return ref
 
 
-def apart(ours: dict, ref: dict) -> tuple[float, str]:
+def nearer(deck: str, ours: dict, ref: dict, edges: list[float]) -> dict:
+    """ngspice's answers, read more exactly where they are apart from ours; every limit is applied as before.
+
+    .dc: ngspice adds up the steps of a sweep, so it is a few 1e-14 off the value that the deck asks for, which a gain of 1e9
+    shows. It is asked again at that value, from its own solution beside it.
+    .tran: it knows an edge only to within its own step. It is given a time point close before and after, no further than what
+    counts as one time in gaps(). `edges` collects those places.
+    """
+    places = {kind: {at for ratio, _, at in gaps(kind, *ours[kind], ref[kind]) if 1 < ratio < np.inf} for kind in ("dc", "tran") if kind in ref}
+    ref = dict(ref)
+    if places.get("tran"):
+        edges.extend(places["tran"])
+        end = float(ref["tran"]["time"][-1])
+        corners = sorted({t + side * 1e-9 * end for t in edges for side in (-1, 0, 1) if t > 1e-9 * end})
+        lines = deck.split("\n")
+        extra = f"vnearer nearer 0 PWL({' '.join(f'{t!r} 0' for t in [0.0, *corners])})\nrnearer nearer 0 1"
+        plots = oracle("\n".join([lines[0], extra, *lines[1:]]), 32)
+        ref["tran"] = {n: v for n, v in plots["tran"].items() if "nearer" not in n}
+    card = re.search(r"^\.dc\s+(\S+)\s+\S+\s+\S+\s+\S+\s*$", deck, flags=re.I | re.M)
+    for at in places.get("dc", ()) if card else ():
+        sweep = next(v for k, v in ref["dc"].items() if "-sweep" in k)
+        j = int(np.argmin(abs(sweep - at)))
+        if sweep[j] == at:
+            continue
+        title, rest = re.sub(r"^\.(op|ac|tran|noise|nodeset)\b.*\n", "", deck.replace(card[0], f".dc {card[1]} {at!r} {at!r} 1"), flags=re.I | re.M).split("\n", 1)
+        start = [f".nodeset {k}={float(v[j])!r}" for k, v in ref["dc"].items() if k.startswith("v(") and "#" not in k and "sweep" not in k]
+        point = oracle("\n".join([title, *start, rest]), 32)["dc"]
+        ref["dc"] = {k: np.where(np.arange(len(v)) == j, point[k][0], v) for k, v in ref["dc"].items()}
+    return ref
+
+
+def apart(ours: dict, ref: dict) -> tuple[float, str, float]:
     """The worst gap of all analyses."""
-    return max((gaps(k, *ours[k], ref[k])[0] if k in ours else (np.inf, f"no .{k}")) for k in ref)
+    return max((gaps(k, *ours[k], ref[k])[0] if k in ours else (np.inf, f"no .{k}", np.nan)) for k in ref)
 
 
 def at_rest(deck: str, values: dict[str, float], points: list[dict[str, float]]) -> str:
@@ -364,12 +397,19 @@ def judge(deck: str, points: list[dict[str, float]] = ()) -> dict[str, dict]:
         status, detail, ours = engine(command, deck)
         ratio = None
         if status == "ok":
-            ratio, detail = apart(ours, ref)
+            ratio, detail, at = apart(ours, ref)
+            sharp, edges = ref, []
+            for _ in range(3 if 1 < ratio < np.inf else 0):     # is it only where ngspice's answer was read?
+                sharp = nearer(deck, ours, sharp, edges)
+                again = apart(ours, sharp)[0]
+                if again <= 1:
+                    ratio, detail = again, f"{NEARER}: {detail.split('[')[0]} at {at:.6g}"
+                    break
             if not ratio <= 1 and points:
                 op = {k: float(v[0]) for k, v in ours["op"][1].items()}
                 why = at_rest(deck, op, points)
                 if not why:         # then ngspice has to give the same answers from there
-                    ratio, detail = apart(ours, reference(from_point(deck, op, ref)))
+                    ratio, detail, _ = apart(ours, reference(from_point(deck, op, ref)))
                     why = "ngspice from the same operating point"
                     if ratio <= 1:
                         detail = f"{ANOTHER}, not the one ngspice settles on: " + ", ".join(f"v({n}) = {op[f'v({n})']:.6g}" for n in points[0])
@@ -428,7 +468,7 @@ def report(chosen: list, results: dict, worse: list[str], better: list[str]) -> 
     for key, repo, _ in chosen:
         r = results[key]
         cells = [r[n]["status"] for n in ENGINES] if "error" not in r else ["error", "error"]
-        told = [r[n]["detail"] for n in sorted(ENGINES, key=lambda n: r[n]["status"] == "ok") if r[n]["status"] != "ok" or r[n]["detail"].startswith(ANOTHER)] if "error" not in r else [r["error"]]
+        told = [r[n]["detail"] for n in sorted(ENGINES, key=lambda n: r[n]["status"] == "ok") if r[n]["status"] != "ok" or r[n]["detail"].startswith((ANOTHER, NEARER))] if "error" not in r else [r["error"]]
         detail = (told or [""])[0]
         name = f"[{key}](https://github.com/{repo['repo']})" if "repo" in repo else key
         out.append(f"| {name} | {cells[0]} | {cells[1]} | {' '.join(detail.split())[:140].replace('|', chr(92) + '|')} |")

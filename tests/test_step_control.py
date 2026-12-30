@@ -54,3 +54,10 @@ def test_sparse_pulse_train_takes_a_quarter_of_the_steps_at_equal_accuracy(engin
     assert err < 1e-3 * V
     # Four times the steps, or more, and the fixed step is still the less accurate of the two.
     assert fixed_steps >= 4 * steps and fixed_err > err
+
+
+@pytest.mark.parametrize("engine", [tran_python, tran_browser])
+def test_an_oscillator_keeps_time(engine):
+    """No source holds the timing of an LC circuit left to itself, so the errors of all its steps add up. After 30 periods it is still within 1 % (it was 2.6 % off)."""
+    r = engine("* tank\nL1 out 0 1u\nC1 out 0 1u\n.ic v(out)=1\n.tran 0.1u 188u uic\n.end")
+    assert float(np.max(np.abs(r["out"] - np.cos(r["time"] / 1e-6)))) < 1e-2

@@ -13,7 +13,7 @@ import {BOLTZMANN_K, EPS_OX, Q_ELEM} from './models.mjs';
 // .tran step control: truncation error of each charge or flux, and interpolation error of each
 // output, both relative to the largest value that quantity has reached.
 const PREDICTED_ITERATIONS = 20; // a .tran step that starts from a prediction and needs more starts again from the last point
-const TRAN_RELTOL = 1e-5, INTERP_RELTOL = 1e-3, Q_FLOOR = 1e-18;
+const TRAN_RELTOL = 1e-5, FREE_RELTOL = 1e-6, INTERP_RELTOL = 1e-3, Q_FLOOR = 1e-18;
 const TEMP_K = 300.15; // SPICE's default 27 C, for junctions and noise alike
 const DRIFT = 1e-5; // worst allowed nodal KCL imbalance, in amperes
 const NO_BREAKDOWN = [100, 0, 0]; // bv, ibv, hasBv for diode_i_z
@@ -1126,10 +1126,13 @@ export function circuit(deck, gmin = deck.gmin ?? GMIN_DEFAULT, {only = null} = 
     const later = ts => { for (const c of ts) if (c < tstop - tiny) { marks.push(c); marks.sort((p, q) => p - q); } };
     if (bridge) later(bridge.begin(x));
     record?.push({t: 0, x});
+    // What a source drives forgets an error. What runs by itself, as an oscillator does, adds each one to its timing.
+    const free = deck.elements.some(e => e.wave && fastest(e.wave) > 0) ? Infinity : Math.max(0, ...deck.elements.flatMap(e => waveCorners(e.wave, tstop)).filter(c => c < tstop - tiny));
     let t = 0, next = 1, steps = 0, rejected = 0;
     while (marks.length) {
       let mark = marks.shift();
       if (mark - t <= tiny && mark !== tstop) continue;
+      const reltol = t >= free - tiny ? FREE_RELTOL : TRAN_RELTOL;
       let start = {t, x, state, next}, recorded = record?.length;
       // qs: charge history from the corner on. xs: solution history from the first step after it,
       // because currents and resistive voltages may jump at the corner itself.
@@ -1164,7 +1167,7 @@ export function circuit(deck, gmin = deck.gmin ?? GMIN_DEFAULT, {only = null} = 
             : gear ? (hNow * (hNow + hPrev)) ** 2 / (2 * hNow + hPrev) : hNow ** 3 / 2;
           for (let i = 0; i < qKeys.length; i++) {
             const d = dividedDiffs(ts, [...qs.map(p => p.y[i]), qNew[i]]);
-            errQ = Math.max(errQ, c * Math.abs(d[d.length - 1]) / (TRAN_RELTOL * scale(i, qNew[i], r.state)));
+            errQ = Math.max(errQ, c * Math.abs(d[d.length - 1]) / (reltol * scale(i, qNew[i], r.state)));
           }
         }
         if (!fixed && xs.length === 3) {

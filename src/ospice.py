@@ -52,7 +52,7 @@ BUNDLES = {
 }
 # .tran step control: truncation error of each charge or flux, and interpolation error of each
 # output, both relative to the largest value that quantity has reached.
-TRAN_RELTOL, INTERP_RELTOL, Q_FLOOR = 1e-5, 1e-3, 1e-18
+TRAN_RELTOL, FREE_RELTOL, INTERP_RELTOL, Q_FLOOR = 1e-5, 1e-6, 1e-3, 1e-18
 COMPILE_AFTER = 1000         # .tran steps, from where on it pays to compile the circuit's own Newton solve
 PREDICTED_ITERATIONS = 20    # a .tran step that starts from a prediction and needs more starts again from the last point
 VT_300K = 0.025852  # kT/q at 300 K, used only by the precompiled ensemble (sel/ensemble.sel)
@@ -1489,10 +1489,13 @@ class MNACircuit:
         x_max = np.maximum(np.where(np.arange(self.dim) < self.n_nodes, 1e-6, 1e-9), np.abs(x))
         marks = sorted({c for el in self.deck.elements if el.wave for c in el.wave.corners(tstop) if tiny < c < tstop - tiny})
 
+        # What a source drives forgets an error. What runs by itself, as an oscillator does, adds each one to its timing.
+        free = np.inf if any(el.wave and el.wave.fastest > 0.0 for el in self.deck.elements) else marks[-1] if marks else 0.0
         t, nxt, steps, rejected = 0.0, 1, 0, 0
         for mark in [*marks, tstop]:
             if mark - t <= tiny and mark != tstop:
                 continue
+            reltol = FREE_RELTOL if t >= free - tiny else TRAN_RELTOL
             start = (t, x, state, nxt)
             # qs: charge history from the corner on. xs: solution history from the first step after
             # it, because currents and resistive voltages may jump at the corner itself.
@@ -1548,7 +1551,7 @@ class MNACircuit:
                     else:
                         c = h_now ** 3 / 2.0
                     d = highest_difference(ts, [p[1] for p in qs] + [q_new])
-                    err_q = float((c * abs(d) / (TRAN_RELTOL * scale(q_new, st_new))).max())
+                    err_q = float((c * abs(d) / (reltol * scale(q_new, st_new))).max())
                 if not fixed and len(xs) == 3:
                     ts = [p[0] for p in xs] + [t_new]
                     c = h_now * h_now / 4.0 * (t_new - ts[1])

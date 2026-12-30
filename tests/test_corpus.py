@@ -145,3 +145,40 @@ def test_another_valid_point_is_ok_and_said_to_be_another(monkeypatch):
     good = corpus.engine                                                                        # right point, wrong gain
     monkeypatch.setattr(corpus, "engine", lambda c, d: (lambda s, t, o: (s, t, {**o, "ac": (o["ac"][0], {k: 1.001 * v for k, v in o["ac"][1].items()})}))(*good(c, d)))
     assert all(r["status"] == "wrong" and "from the same operating point" in r["detail"] for r in corpus.judge(deck, LATCH["points"]).values())
+
+
+INVERTER = """* its gain is 3e9 at 2.5 V, where neither transistor has an output conductance
+Vdd vdd 0 5
+Vin in 0 0
+M1 out in 0 0 MN W=10u L=1u
+M2 out in vdd vdd MP W=20u L=1u
+.model MN NMOS(LEVEL=1 VTO=1 KP=200u)
+.model MP PMOS(LEVEL=1 VTO=-1 KP=100u)
+.dc Vin 0 5 0.005
+.end
+"""
+TIE = """* the ramp and the threshold are both 0.625 V at 2 ms, but ngspice's divider gives 3e-16 V less
+V1 in 0 PWL(0 0 16m 5)
+Vr r7 0 PULSE(5 5 0 1u 1u 1m 2m)
+R1 r7 r1 7k
+R2 r1 0 1k
+B1 out 0 V = V(in) > V(r1) ? 5 : 0
+R3 out 0 1k
+.tran 10u 4m
+.end
+"""
+
+
+@pytest.mark.parametrize("deck,node,kind", [(INVERTER, "v(out)", "dc"), (TIE, "v(out)", "tran")])
+def test_ngspice_is_asked_nearer_but_a_real_error_stays_wrong(deck, node, kind, monkeypatch):
+    first = corpus.judge(deck)
+    assert all(r["status"] == "ok" for r in first.values()), first
+    good, j = corpus.engine, 500 if kind == "dc" else 203
+    def off(command, text):                                                                     # one value beside that place is off
+        status, detail, out = good(command, text)
+        x, traces = out[kind]
+        v = np.array(traces[node], float)
+        v[j] += 0.1
+        return status, detail, {**out, kind: (x, {**traces, node: v})}
+    monkeypatch.setattr(corpus, "engine", off)
+    assert all(r["status"] == "wrong" for r in corpus.judge(deck).values())
