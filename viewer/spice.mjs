@@ -1046,22 +1046,24 @@ export function circuit(deck, gmin = deck.gmin ?? GMIN_DEFAULT, {only = null} = 
     const largest = v => { let m = 0; for (let i = 0; i < dim; i++) m = Math.max(m, Math.abs(v[i])); return m; };
     let why = '';
     const newton = (x, iters, overrides) => {
-      let state = {}, kclErr = 0, step = Infinity;
+      let state = {}, kclErr = 0, size = Infinity;
       for (let it = 1; it <= iters; it++) {
         let r, dx;
         try { r = evalFJ(x, t, overrides, tranCtx, held); } catch (e) { if (!(e instanceof RangeError)) throw e; why = e.message; return {x, state, kclErr: Infinity, it, ok: false}; }
         state = r.state; kclErr = largest(r.f);
         if (kclErr < 1e-15 && linear) return {x, state, kclErr, it, ok: true};       // else a node that only GMIN holds could still be off
-        dx = lu.factor(r.J.v).solve(r.f.map(v => -v)); step = largest(dx);
+        dx = lu.factor(r.J.v).solve(r.f.map(v => -v));
+        const step = largest(dx);
         if (!(step < 1e20)) { why = 'singular matrix'; return {x, state, kclErr: Infinity, it, ok: false}; }
         // A small residual alone is not enough: 1e-11 A into 100 kohm is still 1 uV.
         if ((kclErr < 1e-11 && step < 1e-10) || (kclErr < 1e-9 && step < 1e-12)) return {x, state, kclErr, it, ok: true};
-        if (it === 1 || step < least) [least, stale] = [step, 0]; else stale++;
-        if (stale === STALE && kclErr < DRIFT && step < 1e-9 * Math.max(1, largest(x))) return {x, state, kclErr, it, ok: true};       // as at the end: more steps would only move the rounding about
+        size = largest(dx.map((d, i) => d / Math.max(1, Math.abs(x[i]))));       // each unknown by its own size: a large one must not excuse the others
+        if (it === 1 || size < least) [least, stale] = [size, 0]; else stale++;
+        if (stale >= STALE && kclErr < DRIFT && size < 1e-9) return {x, state, kclErr, it, ok: true};       // as at the end: more steps would only move the rounding about
         x = limitStep(x, dx);
       }
       // Rounding can hold a circuit with large currents above those limits: then the steps have to be of its size.
-      return {x, state, kclErr, it: iters, ok: kclErr < DRIFT && step < 1e-9 * Math.max(1, largest(x))};
+      return {x, state, kclErr, it: iters, ok: kclErr < DRIFT && size < 1e-9};
     };
     let found = newton(xInit ? Float64Array.from(xInit) : new Float64Array(dim), maxIter, dcOverrides);
     if (!found.ok && !tranCtx) {

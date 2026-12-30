@@ -19,6 +19,7 @@ TOKEN = re.compile(r"\s*(?:((?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)([a-z]*)|([a-z_][\
 PROBE = re.compile(r"\s*([vi])\s*\(\s*([^\s,()]+)\s*(?:,\s*([^\s,()]+)\s*)?\)", re.I)
 SUFFIX = (("meg", 1e6), ("mil", 25.4e-6), ("t", 1e12), ("g", 1e9), ("k", 1e3), ("m", 1e-3), ("u", 1e-6), ("n", 1e-9), ("p", 1e-12), ("f", 1e-15))
 BINARY = [["||"], ["&&"], ["==", "!=", "<>"], ["<", ">", "<=", ">="], ["+", "-"], ["*", "/"]]
+FLAT = [*BINARY[:2], BINARY[2] + BINARY[3], *BINARY[4:]]       # ngspice has all comparisons on one level in {braces}: {2==1<3} is 1, and 0 in a B source
 _sign = lambda x: float((x > 0.0) - (x < 0.0))
 _exp = lambda x: math.exp(min(x, 700.0))
 # Each function of one argument with its derivative.
@@ -73,7 +74,7 @@ def parse(text: str, params: dict[str, float], constant: bool = False) -> Any:
             toks.append(("name", m.group(3)) if m.group(3) else ("op", m.group(4)))
         at = m.end()
     toks.append(("end", ""))
-    pos = 0
+    pos, levels = 0, FLAT if constant else BINARY
 
     def take(*ops: str) -> str | None:
         nonlocal pos
@@ -95,10 +96,10 @@ def parse(text: str, params: dict[str, float], constant: bool = False) -> Any:
         return ("?", c, a, ternary())
 
     def binary(level: int) -> Any:
-        if level == len(BINARY):
+        if level == len(levels):
             return unary()
         left = binary(level + 1)
-        while op := take(*BINARY[level]):
+        while op := take(*levels[level]):
             left = ("div" if op == "/" and constant else op, left, binary(level + 1))
         return left
 

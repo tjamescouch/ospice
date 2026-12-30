@@ -1185,7 +1185,7 @@ class MNACircuit:
 
         def newton(x: np.ndarray, iters: int, **src: Any) -> tuple[np.ndarray, equations.State | None, float, int, bool]:
             nonlocal why
-            state, kcl_err, step, drive = None, 0.0, np.inf, eq.drive(**src)
+            state, kcl_err, size, drive = None, 0.0, np.inf, eq.drive(**src)
             for it in range(1, iters + 1):
                 try:
                     f, J, state = eq.evaluate(x, drive, src["t"], tran_ctx, held)
@@ -1196,15 +1196,15 @@ class MNACircuit:
                 except (np.linalg.LinAlgError, ArithmeticError) as e:
                     why = str(e)
                     return x, state, np.inf, it, False
-                step = float(abs(dx).max())
-                if equations.settled(kcl_err, step):
+                if equations.settled(kcl_err, float(abs(dx).max())):
                     return x, state, kcl_err, it, True
-                least, stale = (step, 0) if it == 1 or step < least else (least, stale + 1)
-                if stale == STALE and kcl_err < DRIFT and step < 1e-9 * max(1.0, float(np.max(np.abs(x)))):       # as at the end: more steps would only move the rounding about
+                size = float((abs(dx) / np.maximum(1.0, abs(x))).max())       # each unknown by its own size: a large one must not excuse the others
+                least, stale = (size, 0) if it == 1 or size < least else (least, stale + 1)
+                if stale >= STALE and kcl_err < DRIFT and size < 1e-9:       # as at the end: more steps would only move the rounding about
                     return x, state, kcl_err, it, True
                 x = eq.limit(x, dx, _pnjlim)
             # Rounding can hold a circuit with large currents above those limits: then the steps have to be of its size.
-            return x, state, kcl_err, iters, kcl_err < DRIFT and step < 1e-9 * max(1.0, float(np.max(np.abs(x))))
+            return x, state, kcl_err, iters, kcl_err < DRIFT and size < 1e-9
 
         found = newton(np.zeros(self.dim) if x_init is None else x_init.copy(), max_iter, t=t, overrides=dc_overrides)
         if not found[-1] and tran_ctx is None:
