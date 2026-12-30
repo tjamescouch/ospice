@@ -94,12 +94,26 @@ def test_gaps():
     ref = {"time": np.array([0.0, 1.0]), "v(a)": np.array([0.0, 1.0])}
     x = np.array([0.0, 0.5, 1.0])
     assert corpus.gaps("tran", x, {"v(a)": np.array([0, 0.504, 1])}, ref)[0][0] < 1 < corpus.gaps("tran", x, {"v(a)": np.array([0, 0.506, 1])}, ref)[0][0]
-    for theirs, ours in (("i(v1)", "i(v1)"), ("i(a$poly$e1)", "i(e1)")):                      # a missing current
+    for theirs, ours in (("i(v1)", "i(v1)"), ("i(a$poly$e1)", "i(e1)"), ("i(v.x1.x2.v3)", "i(v1_2_3)"), ("i(a$poly$e.x1.e2)", "i(e1_2)"), ("i(be7)", "i(be7)")):                      # a missing current
         assert corpus.gaps("op", None, {"v(a)": np.ones(1)}, {"v(a)": np.ones(1), theirs: np.ones(1)})[0] == (np.inf, f".op: no {ours}")
-    for theirs in ("i(@r1[i])", "i(bg1)"):                                                     # what no source of the deck carries
+    for theirs in ("i(@r1[i])",):                                                              # what no source of the deck carries
         assert corpus.gaps("op", None, {"v(a)": np.ones(1)}, {"v(a)": np.ones(1), theirs: np.ones(1)})[0][0] == 0
     assert corpus.gaps("tran", x, {}, ref)[0][0] == np.inf                                     # a missing node
     assert corpus.gaps("tran", x, {"v(a)": np.array([0, np.nan, 1])}, ref)[0][0] == np.inf
+
+
+def test_every_source_of_the_deck_is_compared():
+    """Those in subcircuits and B sources named BE or BG too, but not the B source that ngspice makes of an E or G with an expression."""
+    deck = ("* names\nV1 a 0 1\nX1 a S\nBE7 k 0 V=2\nR7 k 0 1\nE4 h 0 VALUE={v(a)}\nR8 h 0 1\n.subckt S p\nV2 p q 0\nR1 q 0 1k\nL1 p r 1m\nR2 r 0 1k\nE1 s 0 VALUE={v(p)*2}\nG1 t 0 VALUE={v(p)*1m}\n"
+            "R3 s 0 1k\nR4 t 0 1k\nE2 u 0 POLY(1) p 0 1 2\nR5 u 0 1k\nBG3 z 0 V=v(p)\nR9 z 0 1\nX2 p T\n.ends\n.subckt T p\nV3 p g 0\nR1 g 0 1k\n.ends\n.op\n.end\n")
+    ref = corpus.oracle(deck, 8)["op"]
+    for command in corpus.ENGINES.values():
+        ours = corpus.engine(command, deck)[2]["op"]
+        assert corpus.gaps("op", *ours, ref)[0][0] <= 1
+        sources = [k for k in ours[1] if k.startswith("i(")]
+        assert len(sources) == 9 and set(sources) == {corpus.our_name(k) for k in ref if k.startswith("i(")}
+        for k in sources:
+            assert corpus.gaps("op", None, {n: v for n, v in ours[1].items() if n != k}, ref)[0][1] == f".op: no {k}"
 
 
 def test_a_recorded_pair_allows_either_failure():
@@ -143,15 +157,20 @@ def test_other_points_are_not():
 
 FLIP = "* a bistable pair\nVcc vcc 0 5\nR1 vcc a 1k\nR2 vcc b 1k\nR3 a x 10k\nR4 b y 10k\nQ1 a y 0 QN\nQ2 b x 0 QN\n.model QN NPN(IS=1e-15 BF=100{})\n{}.op\n.end\n"
 RLC = "* a tuned circuit\nV1 v 0 0\nL1 v a 1u\nC1 a 0 1n\nR0 a 0 10k\nG1 a 0 a 0 {}\n.op\n.end\n"
+TANKS = "* four alike\nV1 v 0 0\n" + "".join(f"L{i} v a{i} 1u\nC{i} a{i} 0 1n\nR{i} a{i} 0 {{0}}\n" for i in range(4)) + "G1 a0 0 a0 0 {1}\nEa a 0 a0 0 1\nRa a 0 1k\n.op\n.end\n"
+SELF = "* a source that sets itself\nB1 a 0 V=tanh({}*v(a))\n{}.op\n.end\n"
 SLOW = "Rs vcc s 1g\nCs s 0 1m\n"             # 1e6 s
 
 
 @pytest.mark.parametrize("deck,grow", [
     *[(FLIP.format(model, more), 1) for model in ("", " CJE=1p CJC=1p TF=1n") for more in ("", SLOW)],
     *[(FLIP.format(model, more + ".nodeset v(a)=.1 v(b)=4.5\n"), 0) for model in ("", " CJE=1p CJC=1p TF=1n") for more in ("", SLOW)],
-    (RLC.format("1m"), 0), (RLC.format("-1m"), 2)])
+    (RLC.format("1m"), 0), (RLC.format("-1m"), 2),
+    *[(TANKS.format(r, 0), 0) for r in ("10k", "1meg", "1g")], (TANKS.format("1meg", "-1m"), 2),
+    *[(SELF.format(gain, more), int(gain > 1)) for gain in (.5, 3) for more in ("", "R1 a 0 1k\n", "R1 a 0 1k\nC1 a 0 1u\n")]])
 def test_stability_at_any_speed(deck, grow):
-    """With no capacitance at all, and beside a node so slow that the fast modes are lost in its rounding."""
+    """With no capacitance at all, beside a node so slow that the fast modes are lost in its rounding, where sharp resonances fall together, and
+    around a loop of ideal sources alone."""
     op = corpus.ospice.simulate(deck)["op"]["values"]
     why = corpus.at_rest(deck, op, [{"a": op["v(a)"]}])
     assert why == (f"an unstable operating point: {grow} of its modes grow" if grow else "")
