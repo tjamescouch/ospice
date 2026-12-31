@@ -202,11 +202,11 @@ R3 n1 0 2k
 
 def test_rlc_ac_and_tran_against_exact_theory():
     R, L, C = 20.0, 4.0e-3, 1.0e-6
-    ac = ospice.simulate(f"Vin in 0 AC 1\nL1 in m {L}\nC1 m out {C}\nR1 out 0 {R}\n.ac dec 30 200 50k\n.end")["ac"]
+    ac = ospice.simulate(f"* rlc ac\nVin in 0 AC 1\nL1 in m {L}\nC1 m out {C}\nR1 out 0 {R}\n.ac dec 30 200 50k\n.end")["ac"]
     exact_ac = reference.rlc_bandpass_ac(ac["freq"], R, L, C)
     assert np.max(np.abs(ac["traces"]["v(out)"] - exact_ac)) / np.max(np.abs(exact_ac)) < 1e-9
 
-    tr = ospice.simulate(f"Vin in 0 PWL(0 0 1n 5 10m 5)\nR1 in n1 {R}\nL1 n1 vc {L}\nC1 vc 0 {C}\n.tran 0.5u 1.0m\n.end")["tran"]
+    tr = ospice.simulate(f"* rlc tran\nVin in 0 PWL(0 0 1n 5 10m 5)\nR1 in n1 {R}\nL1 n1 vc {L}\nC1 vc 0 {C}\n.tran 0.5u 1.0m\n.end")["tran"]
     vc_ref, _ = reference.rlc_step_tran(tr["time"], 5.0, R, L, C)
     assert np.max(np.abs(tr["traces"]["v(vc)"] - vc_ref)) / 5.0 < 2e-3
 
@@ -215,7 +215,7 @@ def test_cmos_and_bjt_against_closed_form_references():
     Vdd, vtn, kpn, vtp, kpp, lam = 3.3, 0.65, 180e-6 * 12, 0.65, 90e-6 * 24, 0.02
     vm_exact, id_lam0 = reference.cmos_inverter_vm(Vdd, vtn, kpn, vtp, kpp)
     op_cmos = ospice.simulate(
-        f"Vdd vdd 0 DC {Vdd}\nVin in 0 DC {vm_exact}\nMp out in vdd vdd PM W=24u L=1u\nMn out in 0 0 NM W=12u L=1u\n"
+        f"* cmos\nVdd vdd 0 DC {Vdd}\nVin in 0 DC {vm_exact}\nMp out in vdd vdd PM W=24u L=1u\nMn out in 0 0 NM W=12u L=1u\n"
         f".model NM NMOS(VTO={vtn} KP=180u LAMBDA={lam})\n.model PM PMOS(VTO=-{vtp} KP=90u LAMBDA={lam})\n.op\n.end"
     )["op"]["values"]
     assert abs(op_cmos["v(out)"] - vm_exact) < 1e-6
@@ -224,7 +224,7 @@ def test_cmos_and_bjt_against_closed_form_references():
     Vcc, Vbb, Rb, Rc, Is, bf, br = 12.0, 2.4, 33e3, 2.2e3, 1e-15, 150.0, 2.0
     vb_ref, vc_ref = reference.bjt_ce_op(Vcc, Rb, Vbb, Rc, Is, bf, br, ospice.VT_NOM)
     op_bjt = ospice.simulate(
-        f"Vcc vcc 0 DC {Vcc}\nVbb vbb 0 DC {Vbb}\nRb vbb base {Rb}\nRc vcc col {Rc}\nQ1 col base 0 QMOD\n"
+        f"* bjt\nVcc vcc 0 DC {Vcc}\nVbb vbb 0 DC {Vbb}\nRb vbb base {Rb}\nRc vcc col {Rc}\nQ1 col base 0 QMOD\n"
         f".model QMOD NPN(IS={Is} BF={bf} BR={br})\n.op\n.end"
     )["op"]["values"]
     assert abs(op_bjt["v(base)"] - vb_ref) < 1e-7

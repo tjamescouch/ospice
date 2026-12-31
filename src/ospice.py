@@ -295,6 +295,8 @@ class Deck:
 
 def _parse_source_spec(rest: str, params: dict[str, float]) -> tuple[float, float, float, WaveformSpec | None]:
     dc_val, ac_mag, ac_ph, wave = 0.0, 0.0, 0.0, None
+    if re.search(r"\b(exp|sffm)\s*\(", rest, flags=re.I):
+        raise ValueError(f"Unsupported source waveform in {rest!r}: EXP and SFFM are not built")
     m_wave = re.search(r"\b(sin|pulse|pwl)\s*\(([^)]*)\)", rest, flags=re.I)
     if m_wave:
         wkind = m_wave.group(1).lower()
@@ -372,6 +374,8 @@ def _parse_elem_line(line: str, params: dict[str, float], models: dict[str, Any]
     toks = _split(line)
     name = toks[0].lower()
     nodes = lambda n: [_norm_node(t) for t in toks[1:1 + n]]
+    if lead in ("E", "G") and re.search(r"\b(VALUE|POLY)\b", line, flags=re.I):
+        raise ValueError(f"Unsupported VALUE or POLY on {toks[0]}: {line}")
     if len(toks) < {"R": 4, "C": 4, "L": 4, "K": 4, "V": 3, "I": 3, "D": 3, "J": 4, "M": 5, "Q": 4, "E": 6, "G": 6, "F": 5, "H": 5, "B": 4, "S": 6, "W": 5}.get(lead, 0):
         raise ValueError(f"Cannot parse an incomplete element line: {line}")
     if lead in ("R", "C", "L"):
@@ -397,6 +401,8 @@ def _parse_elem_line(line: str, params: dict[str, float], models: dict[str, Any]
         at = _model_at(toks, lead, models)
         return Element("Q", name, nodes(at - 1), model=toks[at].lower(), extra=_tail("Q", toks[at + 1:], params, line))
     if lead in ("E", "G"):
+        if re.search(r"\b(VALUE|POLY)\b", line, flags=re.I):
+            raise ValueError(f"Unsupported VALUE or POLY on {toks[0]}: {line}")
         return Element(lead, name, nodes(4), val=parse_val(toks[5], params))
     if lead in ("F", "H"):
         # Fname n+ n- Vsense gain
@@ -453,6 +459,8 @@ def _expand_subckts(
             # Rewrite element name, node tokens, and inductor/vsource references
             ename = map_el(toks[0])
             if lead in ("R", "C", "L"):
+                if len(toks) < 3:
+                    raise ValueError(f"Cannot parse an incomplete element line: {line}")
                 out.append(f"{ename} {map_n(toks[1])} {map_n(toks[2])} {' '.join(toks[3:])}")
             elif lead in ("V", "I"):
                 rest = line.split(None, 3)[3] if len(toks) > 3 else "0"
@@ -470,6 +478,10 @@ def _expand_subckts(
                 own = lambda m: f"{m[1]}({','.join((map_n if m[1] in 'vV' else map_el)(n) for n in m.groups()[1:] if n)})"
                 out.append(f"{ename} {map_n(toks[1])} {map_n(toks[2])} {re.sub(r'(?<![A-Za-z0-9_])' + expr.PROBE.pattern, lambda m: ' ' + own(m), line.split(None, 3)[3], flags=re.I)}")
             elif lead in ("E", "G"):
+                if re.search(r"\b(VALUE|POLY)\b", line, flags=re.I):
+                    raise ValueError(f"Unsupported VALUE or POLY on {toks[0]}: {line}")
+                if len(toks) < 6:
+                    raise ValueError(f"Cannot parse an incomplete element line: {line}")
                 out.append(f"{ename} {map_n(toks[1])} {map_n(toks[2])} {map_n(toks[3])} {map_n(toks[4])} {' '.join(toks[5:])}")
             elif lead in ("F", "H"):
                 out.append(f"{ename} {map_n(toks[1])} {map_n(toks[2])} {map_el(toks[3])} {' '.join(toks[4:])}")
@@ -485,11 +497,9 @@ def parse_deck(text: str) -> Deck:
         raise ValueError(".digital decks run in viewer/spice.mjs only: ospice.py has no Verilog kernel")
     raw_lines = text.splitlines()
     title = raw_lines[0].strip() if raw_lines else "untitled"
-    valid_starts = ("*", ".", "R", "C", "L", "K", "V", "I", "D", "M", "J", "Q", "E", "G", "F", "H", "X")
     joined: list[str] = []
     for idx, raw in enumerate(raw_lines):
-        s0 = raw.strip()
-        if idx == 0 and not (s0[:1].upper() in valid_starts):
+        if idx == 0:                                     # SPICE: the first line is the title, whatever it starts with
             continue
         line = re.split(r"[;$]", raw, maxsplit=1)[0].strip()
         if not line or line.startswith("*"):
@@ -623,6 +633,10 @@ def _pnjlim(vnew: float, vold: float, vt: float, vcrit: float) -> float:
 
 def freq_grid(kind: str, pts: int, fstart: float, fstop: float) -> np.ndarray:
     """ngspice's .ac/.noise grid: DEC is respaced to land on fstop, OCT steps by exactly 2^(1/pts), LIN is even."""
+    if not (fstop > fstart):
+        raise ValueError(f"A frequency sweep needs fstop above fstart, not {fstart} .. {fstop}")
+    if (kind.startswith("dec") or kind.startswith("oct")) and not (fstart > 0.0):
+        raise ValueError(f"A DEC or OCT sweep needs a positive start frequency, not {fstart}")
     if kind.startswith("dec"):
         n = max(1, math.floor(pts * math.log10(fstop / fstart) + 1e-9))
         return fstart * (fstop / fstart) ** (np.arange(n + 1) / n)
@@ -712,6 +726,11 @@ class MNACircuit:
                         raise ValueError(f"Unknown {kind}({n}), which {el.name} reads: it is not in the circuit")
             if el.kind in "FHS" and el.ref and el.ref not in self.branch_idx:
                 raise ValueError(f"Unknown source {el.ref}, whose current {el.name} senses: it is not in the circuit")
+        for el in self.couplings:
+            for name in (el.ref, el.ref2):
+                other = self.elem_by_name.get(name)
+                if other is None or other.kind != "L":
+                    raise ValueError(f"Unknown inductor {name}, which {el.name} couples: it is not in the circuit")
 
     def reset(self) -> None:
         """Element values or models have changed."""
@@ -969,7 +988,7 @@ class MNACircuit:
         at = lambda n: self.node_idx.get(n, -1)
         for el in self.deck.elements:
             if el.kind == "R":
-                si = 4.0 * BOLTZMANN_K * self._temp(el) / max(1e-15, self._value(el))
+                si = 4.0 * BOLTZMANN_K * self._temp(el) * abs(equations._res_g(self._value(el)))
                 noise_sources.append((at(el.nodes[0]), at(el.nodes[1]), si, 0.0, 1.0))
             elif el.kind == "D":
                 vd = self.v_node(x_op, el.nodes[0]) - self.v_node(x_op, el.nodes[1])
@@ -1137,11 +1156,16 @@ class MNACircuit:
         A switch flips at the end of a step: one that would flip inside a step shortens it, and the flip
         is a corner like those of the sources.
         """
+        if not (tstep > 0.0 and tstop > 0.0):
+            raise ValueError(f".tran needs a positive step and stop time, not {tstep} and {tstop}")
         n = max(1, math.ceil(tstop / tstep - 1e-9))
         dt = tstop / n
         tiny, h_min = 1e-9 * dt, 1e-6 * dt
+        method = self.deck.options.get("method", "trap")
+        if method not in ("trap", "gear"):
+            raise ValueError(f"Unsupported .option method={method}: there are trap and gear")
         fixed = self.deck.options.get("step") == "fixed"
-        gear = self.deck.options.get("method", "trap") == "gear"
+        gear = method == "gear"
         h_max = min(dt if fixed else max(dt, tstop / 50.0), self.deck.tran.get("max") or np.inf)
         # A circuit without charges has no truncation error to say how fast its sources are.
         h_max = min([h_max, *(1.0 / (32.0 * el.wave.args[2]) for el in self.deck.elements if el.wave and el.wave.kind == "sin" and len(el.wave.args) > 2 and el.wave.args[2] > 0.0)])
