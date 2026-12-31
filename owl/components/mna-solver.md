@@ -10,8 +10,8 @@ analog spice netlist parser and modified nodal analysis solver implemented with 
 
 ## capabilities
 
-- parse spice decks containing `R`, `C`, `L`, coupled `K` inductors, independent `V`/`I` sources (`DC`, `AC`, `SIN`, `PULSE`, `EXP`, `PWL`, `SFFM`), controlled `E`/`G`/`F`/`H` sources, `B` expression sources, `S`/`W` switches, `D`, `M`, `J`, `Q`, `.global` nodes, and nested `.subckt` / `X` hierarchies [partial: `EXP` and `SFFM` are not built, and are not refused either: the source silently becomes a constant]
-- take a deck's first line as its title, whatever it starts with, as `ngspice` does [not-implemented: a title that starts with an element letter is read as a part. `11` of the `24` external corpus decks that the browser refuses stop there; with the title set aside, `8` of them match `ngspice` in both engines]
+- parse spice decks containing `R`, `C`, `L`, coupled `K` inductors, independent `V`/`I` sources (`DC`, `AC`, `SIN`, `PULSE`, `PWL`), controlled `E`/`G`/`F`/`H` sources, `B` expression sources, `S`/`W` switches, `D`, `M`, `J`, `Q`, `.global` nodes, and nested `.subckt` / `X` hierarchies [partial: `EXP` and `SFFM` are refused by name]
+- take a deck's first line as its title, whatever it starts with, as `ngspice` does
 - accept `{expressions}` as values, and `.param` cards and parameters in subcircuits [not-implemented: refused, not ignored; `10` external corpus decks stop there, and `2` more once their titles are read]
 - accept a `.model` card whose brackets span lines without a `+`, and `VDMOS` and `LEVEL=3` transistors [not-implemented: `1` external corpus deck stops at each]
 - solve nonlinear `.op` operating points using damped Newton-Raphson with pn-junction voltage limiting, then source stepping, then `gmin` stepping; a solution is accepted when the worst nodal current error is below `1e-11 A` and the last step below `1e-10`, or `1e-9 A` and `1e-12`, and otherwise only if the error is below `1e-5 A` and the step below `1e-9` of the largest unknown
@@ -38,4 +38,4 @@ depends on:
 - reference and browser solvers agree with `ngspice` within the limits of [differential-verification](../behaviors/differential-verification.md) on all `250` seeded fuzz decks and every built-in preset [partial: the digital buck preset runs in the browser engine only]
 - stiff boost and flyback switching converters run under `.option method=gear` with less than `1 mV` of lasting step-to-step ringing at the switch node, where the trapezoidal rule rings by more than `1 V`, and stay within `5e-3` of `ngspice`
 - on a sparse pulse train the adaptive step takes at most a quarter of the steps of a fixed one, and is the more accurate
-- a deck that cannot be read is refused with a message, never a crash [partial: both engines crash on a `K` that names a missing inductor, and python on `E` or `G` with `VALUE={...}`]
+- a deck that cannot be read is refused with a message, never a crash

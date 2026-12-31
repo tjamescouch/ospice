@@ -1,7 +1,7 @@
 {
  "analog-course/classb2": {
-  "python": "crash",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "analog-course/classc-ac": {
   "python": "ok",
@@ -20,8 +20,8 @@
   "browser": "ok"
  },
  "analog-course/classg1": {
-  "python": "crash",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "analog-course/klassea": {
   "python": "ok",
@@ -88,8 +88,8 @@
   "browser": "ok"
  },
  "lm358-detector/lm358-emf-detector": {
-  "python": "ok",
-  "browser": "ok"
+  "python": "refused",
+  "browser": "refused"
  },
  "lt3010-supply/p5v-op": {
   "python": "refused",
@@ -300,8 +300,8 @@
   "browser": "ok"
  },
  "spicenn/relax1": {
-  "python": "refused",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "spicenn/xor-circuit": {
   "python": "ok",
@@ -316,20 +316,20 @@
   "browser": "ok"
  },
  "spicesharp/ideal-diode-power-or": {
-  "python": "refused",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "spicesharp/loaded-voltage-divider": {
-  "python": "refused",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "spicesharp/pwm-dac": {
   "python": "ok",
   "browser": "ok"
  },
  "spicesharp/rc-sensor-input-filter": {
-  "python": "refused",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "spicesharp/tube-300b-set-hifi-amplifier": {
   "python": "refused",
@@ -348,15 +348,15 @@
   "browser": "ok"
  },
  "voltwick/bjt-amplifier": {
-  "python": "refused",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "voltwick/cmos-inverter": {
-  "python": "refused",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "voltwick/ring-oscillator": {
-  "python": "refused",
-  "browser": "refused"
+  "python": "wrong",
+  "browser": "wrong"
  }
 }

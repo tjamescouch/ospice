@@ -15,6 +15,13 @@ import jax.numpy as jnp
 import numpy as np
 
 NO_BREAKDOWN = (100.0, 0.0, 0.0)  # bv, ibv, hasBv for diode_i_z
+
+
+def _res_g(r: float) -> float:
+    """Conductance of a resistor. Zero is a 1 mOhm short, as ngspice has it; a negative value stays negative."""
+    return 1.0 / (1e-3 if r == 0.0 else r if abs(r) >= 1e-15 else math.copysign(1e-15, r))
+
+
 # What each law of sel/devices.sel returns, as (output, [(output, k), ...]): a current or charge, and its
 # slopes by the k-th control voltage. First the currents, then the charges.
 LAWS: dict[str, tuple[list, list]] = {
@@ -139,7 +146,7 @@ class Equations:
             flow(a, b, bi, n, 1.0)
             flow(bi, n, a, b, 1.0)
         if k == "R":
-            flow(a, b, a, b, 1.0 / max(1e-15, ckt._value(el)))
+            flow(a, b, a, b, _res_g(ckt._value(el)))
         elif k == "S":
             self.switches.append((len(self.flows), el))
             flow(a, b, a, b, 0.0)

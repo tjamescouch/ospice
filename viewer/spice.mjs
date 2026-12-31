@@ -18,6 +18,8 @@ const TEMP_K = 300.15; // SPICE's default 27 C, for junctions and noise alike
 const DRIFT = 1e-5; // worst allowed nodal KCL imbalance, in amperes
 const NO_BREAKDOWN = [100, 0, 0]; // bv, ibv, hasBv for diode_i_z
 const GMIN_DEFAULT = 1e-12;
+// Zero is a 1 mOhm short, as ngspice has it; a negative value stays negative.
+const resG = r => 1 / (r === 0 ? 1e-3 : Math.abs(r) >= 1e-15 ? r : Math.sign(r) * 1e-15 || 1e-15);
 const SUFFIX = {
   meg: 1e6, mil: 25.4e-6, t: 1e12, g: 1e9, x: 1e6, k: 1e3,
   m: 1e-3, u: 1e-6, n: 1e-9, p: 1e-12, f: 1e-15,
@@ -103,6 +105,7 @@ function newtonPoly(ts, d, t) {
 
 function parseSourceSpec(rest, params) {
   let dc = 0, acMag = 0, acPhase = 0, wave = null, dcExplicit = false;
+  if (/\b(exp|sffm)\s*\(/i.test(rest)) throw new Error(`Unsupported source waveform in ${rest}: EXP and SFFM are not built`);
   const mw = rest.match(/\b(sin|pulse|pwl)\s*\(([^)]*)\)/i);
   if (mw) {
     const kind = mw[1].toLowerCase();
@@ -222,7 +225,10 @@ function expandSubckts(lines, subckts, models, everywhere, prefix = '', nodeMap 
       out.push(...expandSubckts(sub.body, subckts, models, everywhere, `${prefix}${inst}_`, childMap));
     } else {
       const en = mapEl(toks[0]);
-      if ('RCLD'.includes(lead)) out.push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${toks.slice(3).join(' ')}`);
+      if ('RCLD'.includes(lead)) {
+        if (toks.length < 3) throw new Error(`Cannot parse an incomplete element line: ${line}`);
+        out.push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${toks.slice(3).join(' ')}`);
+      }
       else if (lead === 'V' || lead === 'I') {
         const rest = line.replace(/^\S+\s+\S+\s+\S+\s*/, '');
         out.push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${rest}`);
@@ -235,6 +241,8 @@ function expandSubckts(lines, subckts, models, everywhere, prefix = '', nodeMap 
         const own = (_, kind, ...names) => ` ${kind}(${names.slice(0, 2).filter(Boolean).map(/v/i.test(kind) ? mapN : mapEl).join(',')})`;
         out.push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${after(line, 3).replace(new RegExp(`(?<![A-Za-z0-9_])${expr.PROBE}`, 'gi'), own)}`);
       } else if (lead === 'E' || lead === 'G') {
+        if (/\b(value|poly)\b/i.test(line)) throw new Error(`Unsupported VALUE or POLY on ${toks[0]}: ${line}`);
+        if (toks.length < 6) throw new Error(`Cannot parse an incomplete element line: ${line}`);
         out.push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${mapN(toks[3])} ${mapN(toks[4])} ${toks.slice(5).join(' ')}`);
       } else if (lead === 'F' || lead === 'H') {
         out.push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${mapEl(toks[3])} ${toks.slice(4).join(' ')}`);
@@ -253,7 +261,7 @@ export function parseDeck(text) {
   const joined = [];
   for (let idx = 0; idx < raw.length; idx++) {
     const s0 = raw[idx].trim();
-    if (idx === 0 && !/^[*.RCLKVIDMJQEGFHX]/i.test(s0)) continue;
+    if (idx === 0) continue;                               // SPICE: the first line is the title, whatever it starts with
     const line = raw[idx].split(/[;$]/)[0].trim();
     if (!line || line.startsWith('*')) continue;
     if (line.startsWith('+') && joined.length) joined[joined.length - 1] += ' ' + line.slice(1).trim();
@@ -330,6 +338,7 @@ export function parseDeck(text) {
 
   const parseLine = line => {
     const lead = line[0].toUpperCase(), toks = split(line), name = toks[0].toLowerCase(), nodes = n => toks.slice(1, 1 + n).map(normNode);
+    if ((lead === 'E' || lead === 'G') && /\b(value|poly)\b/i.test(line)) throw new Error(`Unsupported VALUE or POLY on ${toks[0]}: ${line}`);
     if (toks.length < ({R: 4, C: 4, L: 4, K: 4, V: 3, I: 3, D: 3, J: 4, M: 5, Q: 4, E: 6, G: 6, F: 5, H: 5, B: 4, S: 6, W: 5}[lead] ?? 0)) throw new Error(`Cannot parse an incomplete element line: ${line}`);
     if ('RCL'.includes(lead)) return {kind: lead, name, nodes: nodes(2), val: parseVal(toks[3], params), extra: tail(lead, toks.slice(4), params, line)};
     if (lead === 'K') return {kind: 'K', name, nodes: [], ref: toks[1].toLowerCase(), ref2: toks[2].toLowerCase(), val: parseVal(toks[3], params)};
@@ -358,7 +367,10 @@ export function parseDeck(text) {
       if (!FLAGS.includes(state) || toks.length > at + 2) throw new Error(`Unsupported: a switch takes a model and ON or OFF: ${line}`);
       return {kind: 'S', name, nodes: nodes(at === 5 ? 4 : 2), model: toks[at].toLowerCase(), ref: at === 4 ? toks[3].toLowerCase() : '', extra: {on: state === 'on' ? 1 : 0}};
     }
-    if (lead === 'E' || lead === 'G') return {kind: lead, name, nodes: [normNode(toks[1]), normNode(toks[2]), normNode(toks[3]), normNode(toks[4])], val: parseVal(toks[5], params)};
+    if (lead === 'E' || lead === 'G') {
+      if (/\b(value|poly)\b/i.test(line)) throw new Error(`Unsupported VALUE or POLY on ${toks[0]}: ${line}`);
+      return {kind: lead, name, nodes: [normNode(toks[1]), normNode(toks[2]), normNode(toks[3]), normNode(toks[4])], val: parseVal(toks[5], params)};
+    }
     if (lead === 'F' || lead === 'H') return {kind: lead, name, nodes: [normNode(toks[1]), normNode(toks[2])], ref: toks[3].toLowerCase(), val: parseVal(toks[4], params)};
     throw new Error(`Unsupported element: ${line}`);
   };
@@ -468,6 +480,8 @@ export function computeFFT(time, values) {
 
 // ngspice's .ac/.noise grid: DEC is respaced to land on fstop, OCT steps by exactly 2^(1/pts), LIN is even.
 function freqGrid(kind, pts, fstart, fstop) {
+  if (!(fstop > fstart)) throw new Error(`A frequency sweep needs fstop above fstart, not ${fstart} .. ${fstop}`);
+  if ((kind.startsWith('dec') || kind.startsWith('oct')) && !(fstart > 0)) throw new Error(`A DEC or OCT sweep needs a positive start frequency, not ${fstart}`);
   const ratio = fstop / fstart;
   if (kind.startsWith('dec')) {
     const n = Math.max(1, Math.floor(pts * Math.log10(ratio) + 1e-9));
@@ -543,6 +557,9 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
       if (n && normNode(n) !== '0' && !(n in (kind === 'i' ? branchIdx : nodeIdx))) throw new Error(`Unknown ${kind}(${n}), which ${el.name} reads: it is not in the circuit`);
     }
     if ('FHS'.includes(el.kind) && el.ref && !(el.ref in branchIdx)) throw new Error(`Unknown source ${el.ref}, whose current ${el.name} senses: it is not in the circuit`);
+  }
+  for (const el of couplings) for (const name of [el.ref, el.ref2]) {
+    if (elemByName[name]?.kind !== 'L') throw new Error(`Unknown inductor ${name}, which ${el.name} couples: it is not in the circuit`);
   }
 
   // Every matrix here shares one sparsity pattern, so one pivot order serves every solve until a pivot gets too small.
@@ -704,7 +721,7 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
     for (let e = 0; e < stamped.length; e++) {
       const el = stamped[e], k = el.kind, p = stampedAt[e], i1 = p[0], i2 = p[1];
       if (k === 'R') {
-        const g = 1 / Math.max(1e-15, valueOf(el));
+        const g = resG(valueOf(el));
         addI(i1, i2, g * (vNode(x, i1) - vNode(x, i2)));
         stampG(i1, i2, g);
       } else if (k === 'I') {
@@ -932,8 +949,11 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
   // .tran with step control by local truncation error; see run_tran in ospice.py.
   // record, a list, receives every accepted step; stops are further times to land on.
   function runTran(tstep, tstop, {record = null, stops = [], bridge = null} = {}) {
+    if (!(tstep > 0 && tstop > 0)) throw new Error(`.tran needs a positive step and stop time, not ${tstep} and ${tstop}`);
     const n = Math.max(1, Math.ceil(tstop / tstep - 1e-9)), dt = tstop / n, tiny = 1e-9 * dt, hMin = 1e-6 * dt;
-    const fixed = deck.options.step === 'fixed', gear = deck.options.method === 'gear';
+    const method = deck.options.method ?? 'trap';
+    if (method !== 'trap' && method !== 'gear') throw new Error(`Unsupported .option method=${method}: there are trap and gear`);
+    const fixed = deck.options.step === 'fixed', gear = method === 'gear';
     // A circuit without charges has no truncation error to say how fast its sources are.
     const hMax = Math.min(fixed ? dt : Math.max(dt, tstop / 50), tranSet.max || Infinity, ...deck.elements.filter(e => e.wave?.kind === 'sin' && e.wave.args[2] > 0).map(e => 1 / (32 * e.wave.args[2])));
     const labels = [...[...nodes, ...internal].map(k => `v(${k})`), ...branchElems.map(e => `i(${e.name})`)];
@@ -1086,7 +1106,7 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
     const devInfo = {};
     for (const el of deck.elements) {
       if (el.kind === 'R') {
-        const dv = vNode(x, at(el)[0]) - vNode(x, at(el)[1]), cur = dv / Math.max(1e-15, valueOf(el));
+        const dv = vNode(x, at(el)[0]) - vNode(x, at(el)[1]), cur = dv * resG(valueOf(el));
         devInfo[el.name] = {kind: 'R', v: dv, i: cur, p: dv * cur};
       } else if (el.kind === 'D') {
         const vd = vNode(x, at(el)[0]) - vNode(x, at(el)[1]), [id, gd] = diodeAt(el, x);
@@ -1209,7 +1229,7 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
     const sources = [];
     for (const el of deck.elements) {
       const i1 = at(el)?.[0] ?? -1, i2 = at(el)?.[1] ?? -1;
-      if (el.kind === 'R') sources.push([i1, i2, (4 * BOLTZMANN_K * tempOf(el)) / Math.max(1e-15, valueOf(el)), 0, 1]);
+      if (el.kind === 'R') sources.push([i1, i2, 4 * BOLTZMANN_K * tempOf(el) * Math.abs(resG(valueOf(el))), 0, 1]);
       else if (el.kind === 'D') {
         const id = Math.abs(diodeAt(el, xOp)[0] - gmin * (vNode(xOp, at(el)[0]) - vNode(xOp, at(el)[1])));
         sources.push([i1, i2, 2 * Q_ELEM * id, ...flicker(el, id)]);
