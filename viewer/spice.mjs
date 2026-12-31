@@ -616,19 +616,19 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
   };
   // Channel noise: thermal density in A^2/Hz, then flicker as above.
   const mosNoise = (el, x) => {
-    const m = mosParams(el), [ids, [gm]] = mosChannel(el, x), mp = deck.models[el.model]?.params || {};
-    const [w, l, coxArea] = mosSize(el), cox = coxArea || EPS_OX / 1e-7; // SPICE assumes 100 nm of oxide if not told
+    const m = mosParams(el), [ids, [gm]] = mosChannel(el, x), mp = deck.models[el.model]?.params || {}, nlev = mp.nlev ?? 2;
+    let thermal = (8 / 3) * BOLTZMANN_K * tempOf(el) * Math.abs(gm);
     if (m.ekv) {
-      // ngspice has no LEVEL=44; keep the NLEV flicker laws the EKV test checks.
-      const [vt, phi, gam, beta, , eta, , ut] = m.channel, nlev = mp.nlev ?? 2;
-      const thermal = 4 * BOLTZMANN_K * tempOf(el) * SEL.ekv_gn(...mosBias(el, x, m.pol), vt, phi, gam, beta, eta, ut);
-      if (nlev >= 2) return [thermal, ((mp.kf ?? 0) * gm * gm) / (cox * w * l), mp.af ?? 1];
-      const [a, b] = flicker(el, ids);
-      return [thermal, a / (cox * l * (nlev === 1 ? w : l)), b];
+      const [vt, phi, gam, beta, , eta, , ut] = m.channel;
+      thermal = 4 * BOLTZMANN_K * tempOf(el) * SEL.ekv_gn(...mosBias(el, x, m.pol), vt, phi, gam, beta, eta, ut);
+    } else if (nlev === 3) {
+      const [vg, vd, vs, vb] = mosBias(el, x, m.pol), [vt, kp, , gam, phi] = m.channel;
+      thermal = (8 / 3) * BOLTZMANN_K * tempOf(el) * SEL.mos_gn(vg - vs, vd - vs, vb - vs, vt, kp, gam, phi);
     }
-    // ngspice-42 MOS1 (mos1noi.c): KF |Id|^AF / (f W m Leff Cox^2). NLEV is unrecognized and ignored.
-    const thermal = (8 / 3) * BOLTZMANN_K * tempOf(el) * Math.abs(gm), [a, b] = flicker(el, ids);
-    return [thermal, a / (cox * cox * w * (el.extra?.m ?? 1) * l), b];
+    const [w, l, coxArea] = mosSize(el), cox = coxArea || EPS_OX / 1e-7; // SPICE assumes 100 nm of oxide if not told
+    if (nlev >= 2) return [thermal, ((mp.kf ?? 0) * gm * gm) / (cox * w * l), mp.af ?? 1];
+    const [a, b] = flicker(el, ids);
+    return [thermal, a / (cox * l * (nlev === 1 ? w : l)), b];
   };
   // The two gate junctions as [gate, other terminal, IS, kT/q, zero-bias capacitance, PB].
   const jfetGate = el => { const [nd, ng, ns] = at(el), [Is, ut, cgs, cgd, pb] = jfetParams(el).gate; return [[ng, ns, Is, ut, cgs, pb], [ng, nd, Is, ut, cgd, pb]]; };

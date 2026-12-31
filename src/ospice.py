@@ -809,21 +809,22 @@ class MNACircuit:
         m = self._mos_params(el)
         ids, (gm, *_) = self._mos_channel(el, x)
         _, mp = self.deck.models.get(el.model, ("", {}))
-        w, l, cox = self._mos_size(el)
-        cox = cox or EPS_OX / 1e-7   # SPICE assumes 100 nm of oxide if not told
+        nlev = mp.get("nlev", 2.0)
         if m.ekv:
-            # ngspice has no LEVEL=44; keep the NLEV flicker laws the EKV test checks.
             vt, phi, gam, beta, _, eta, _, ut = m.channel
             thermal = 4.0 * BOLTZMANN_K * self._temp(el) * self.fns["ekv_gn"](*self._mos_bias(el, x, m.pol), vt, phi, gam, beta, eta, ut)
-            nlev = mp.get("nlev", 2.0)
-            if nlev >= 2.0:
-                return thermal, mp.get("kf", 0.0) * gm**2 / (cox * w * l), mp.get("af", 1.0)
-            a, b = self._flicker(el, ids)
-            return thermal, a / (cox * l * (w if nlev == 1.0 else l)), b
-        # ngspice-42 MOS1 (mos1noi.c): KF |Id|^AF / (f W m Leff Cox^2). NLEV is unrecognized and ignored.
-        thermal = (8.0 / 3.0) * BOLTZMANN_K * self._temp(el) * abs(gm)
+        elif nlev == 3.0:
+            vg, vd, vs, vb = self._mos_bias(el, x, m.pol)
+            vt, kp, _, gam, phi = m.channel
+            thermal = (8.0 / 3.0) * BOLTZMANN_K * self._temp(el) * self.fns["mos_gn"](vg - vs, vd - vs, vb - vs, vt, kp, gam, phi)
+        else:
+            thermal = (8.0 / 3.0) * BOLTZMANN_K * self._temp(el) * abs(gm)
+        w, l, cox = self._mos_size(el)
+        cox = cox or EPS_OX / 1e-7   # SPICE assumes 100 nm of oxide if not told
+        if nlev >= 2.0:
+            return thermal, mp.get("kf", 0.0) * gm**2 / (cox * w * l), mp.get("af", 1.0)
         a, b = self._flicker(el, ids)
-        return thermal, a / (cox * cox * w * el.extra.get("m", 1.0) * l), b
+        return thermal, a / (cox * l * (w if nlev == 1.0 else l)), b
 
     def _bjt_bias(self, el: Element, x: np.ndarray, pol: float) -> tuple[float, float]:
         """pol * (Vbe, Vbc)."""
