@@ -69,6 +69,20 @@ function evalWave(wave, t) {
       }
     }
   }
+  if (wave.kind === 'exp') {
+    const v1 = a[0] ?? 0, v2 = a[1] ?? 0, td1 = a[2] ?? 0;
+    const tau1 = Math.max(1e-15, (a[3] ?? 0) > 0 ? a[3] : 1e-9);
+    const td2 = a[4] ?? (td1 + tau1), tau2 = Math.max(1e-15, (a[5] ?? 0) > 0 ? a[5] : tau1);
+    if (t <= td1) return v1;
+    const rise = v1 + (v2 - v1) * (1 - Math.exp(-(t - td1) / tau1));
+    return t <= td2 ? rise : rise + (v1 - v2) * (1 - Math.exp(-(t - td2) / tau2));
+  }
+  if (wave.kind === 'sffm') {
+    const vo = a[0] ?? 0, va = a[1] ?? 0, fc = a[2] ?? 0, mdi = a[3] ?? 0, fs = a[4] ?? fc, td = a[5] ?? 0;
+    if (t <= td) return 0;
+    const dt = t - td;
+    return vo + va * Math.sin(2 * Math.PI * fc * dt + mdi * Math.sin(2 * Math.PI * fs * dt));
+  }
   return 0;
 }
 
@@ -79,12 +93,22 @@ function waveCorners(wave, tstop) {
   let out = [];
   if (wave.kind === 'sin') out = a.length > 3 ? [a[3]] : [];
   else if (wave.kind === 'pwl') out = a.filter((_, i) => i % 2 === 0);
+  else if (wave.kind === 'exp') out = [a[2], a[4]].filter(v => v !== undefined);
+  else if (wave.kind === 'sffm') out = a.length > 5 ? [a[5]] : [];
   else if (wave.kind === 'pulse') {
     const td = a[2] ?? 0, tr = (a[3] ?? 0) > 0 ? a[3] : 1e-12, tf = (a[4] ?? 0) > 0 ? a[4] : 1e-12, pw = a[5] ?? 1e9;
     const per = (a[6] ?? 0) > 0 ? a[6] : pw + tr + tf + 1e9, n = Math.trunc(Math.max(0, tstop - td) / per) + 1;
     for (let k = 0; k < n; k++) for (const d of [0, tr, tr + pw, tr + pw + tf]) out.push(td + k * per + d);
   }
   return out.filter(t => t > 0 && t < tstop);
+}
+
+function waveMaxFreq(wave) {
+  if (!wave) return 0;
+  const a = wave.args;
+  if (wave.kind === 'sin' && (a[2] ?? 0) > 0) return a[2];
+  if (wave.kind === 'sffm' && (a[2] ?? 0) > 0) return a[2] + Math.max(1, Math.abs(a[3] ?? 0)) * Math.abs(a[4] ?? a[2]);
+  return 0;
 }
 
 // Newton's divided differences of samples ys at times ts, highest order first element last.
@@ -103,13 +127,17 @@ function newtonPoly(ts, d, t) {
 
 function parseSourceSpec(rest, params) {
   let dc = 0, acMag = 0, acPhase = 0, wave = null, dcExplicit = false;
-  const mw = rest.match(/\b(sin|pulse|pwl)\s*\(([^)]*)\)/i);
+  const mw = rest.match(/\b(sin|pulse|pwl|exp|sffm)\s*\(([^)]*)\)/i);
   if (mw) {
     const kind = mw[1].toLowerCase();
     const args = mw[2].trim().split(/[\s,]+/).filter(Boolean).map(x => parseVal(x, params));
+    if (kind === 'exp' && (args.length < 2 || args.length > 6)) throw new Error(`EXP waveform needs 2 to 6 arguments: ${rest}`);
+    if (kind === 'sffm' && (args.length < 3 || args.length > 6 || !(args[2] > 0))) throw new Error(`SFFM waveform needs (VO VA FC [MDI [FS [TD]]]) with FC > 0: ${rest}`);
     wave = {kind, args};
     rest = (rest.slice(0, mw.index) + ' ' + rest.slice(mw.index + mw[0].length)).trim();
   }
+  const bad = rest.match(/\b([a-z_]\w*)\s*\(/i);
+  if (bad) throw new Error(`Unsupported source waveform ${bad[1].toUpperCase()}(): ${rest}`);
   const toks = rest.trim().split(/[\s,]+/).filter(Boolean);
   for (let i = 0; i < toks.length; i++) {
     const tl = toks[i].toLowerCase();
@@ -385,6 +413,12 @@ export function parseDeck(text) {
   for (const {node, source, series, x, rout} of digital?.d2a ?? []) elements.push({kind: 'V', name: source, nodes: [`${node}#drive`, '0'], val: x, dc: x, acMag: 0, acPhase: 0, wave: null}, {kind: 'R', name: series, nodes: [`${node}#drive`, node], val: rout});
   if (digital && (optimize || mc)) throw new Error('.optimize and .mc do not run with .digital');
   if (!analyses.length) analyses.push({kind: 'op', args: []});
+  const tranStep = analyses.find(a => a.kind === 'tran' && a.args[0] > 0)?.args[0] ?? 1e-9;
+  for (const el of elements) if (el.wave?.kind === 'exp') {
+    const a = el.wave.args, td1 = a[2] ?? tranStep, tau1 = (a[3] ?? 0) > 0 ? a[3] : tranStep;
+    const td2 = a[4] ?? (td1 + tranStep), tau2 = (a[5] ?? 0) > 0 ? a[5] : tranStep;
+    el.wave.args = [a[0], a[1], td1, tau1, td2, tau2];
+  }
   const [temp, tnom] = ['temp', 'tnom'].map(k => (k in temps ? temps[k] + cards.ZERO_C : TEMP_K));
   return {title, nodeset, temp, tnom, tran, elements, topElements, subckts, models, analyses, params, ic, options, optimize, mc, digital};
 }
@@ -935,7 +969,7 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
     const n = Math.max(1, Math.ceil(tstop / tstep - 1e-9)), dt = tstop / n, tiny = 1e-9 * dt, hMin = 1e-6 * dt;
     const fixed = deck.options.step === 'fixed', gear = deck.options.method === 'gear';
     // A circuit without charges has no truncation error to say how fast its sources are.
-    const hMax = Math.min(fixed ? dt : Math.max(dt, tstop / 50), tranSet.max || Infinity, ...deck.elements.filter(e => e.wave?.kind === 'sin' && e.wave.args[2] > 0).map(e => 1 / (32 * e.wave.args[2])));
+    const hMax = Math.min(fixed ? dt : Math.max(dt, tstop / 50), tranSet.max || Infinity, ...deck.elements.map(e => waveMaxFreq(e.wave)).filter(f => f > 0).map(f => 1 / (32 * f)));
     const labels = [...[...nodes, ...internal].map(k => `v(${k})`), ...branchElems.map(e => `i(${e.name})`)];
     const time = Float64Array.from({length: n + 1}, (_, k) => k * dt), out = labels.map(() => new Float64Array(n + 1));
     bridge?.start();
@@ -1167,33 +1201,67 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
     const outI = nodeIdx[outNode], eOut = new Float64Array(dim);
     eOut[outI] = 1;
     const adj = lu.factor(Jdc).solve(eOut, null, true), items = [];
+    const addItem = (element, param, value, dvDp) => items.push({element, param, value, dvDp, norm: dvDp * value});
     for (const el of deck.elements) {
+      if (el.name.includes('#')) continue;
+      const p = at(el), da = (p[0] !== undefined && p[1] !== undefined) ? vNode(adj, p[0]) - vNode(adj, p[1]) : 0;
       if (el.kind === 'R') {
-        const dv = vNode(xOp, at(el)[0]) - vNode(xOp, at(el)[1]), dfDp = -dv / (valueOf(el) * el.val);
-        const a1 = vNode(adj, at(el)[0]), a2 = vNode(adj, at(el)[1]);
-        const dvDp = -((a1 - a2) * dfDp);
-        items.push({element: el.name, param: 'R', value: el.val, dvDp, norm: dvDp * el.val});
+        const dv = vNode(xOp, p[0]) - vNode(xOp, p[1]), dfDp = -dv / (valueOf(el) * el.val);
+        addItem(el.name, 'R', el.val, -(da * dfDp));
       } else if (el.kind === 'V') {
-        const dvDp = adj[branchIdx[el.name]];
-        items.push({element: el.name, param: 'DC', value: el.dc, dvDp, norm: dvDp * el.dc});
+        addItem(el.name, 'DC', el.dc, adj[branchIdx[el.name]]);
       } else if (el.kind === 'I') {
-        const a1 = vNode(adj, at(el)[0]), a2 = vNode(adj, at(el)[1]);
-        const dvDp = -(a1 - a2);
-        items.push({element: el.name, param: 'DC', value: el.dc, dvDp, norm: dvDp * el.dc});
+        addItem(el.name, 'DC', el.dc, -da);
+      } else if (el.kind === 'E' || el.kind === 'H') {
+        const ctrl = el.kind === 'E' ? vNode(xOp, p[2]) - vNode(xOp, p[3]) : xOp[branchIdx[el.ref]];
+        addItem(el.name, 'GAIN', el.val, adj[branchIdx[el.name]] * ctrl);
+      } else if (el.kind === 'G' || el.kind === 'F') {
+        const ctrl = el.kind === 'G' ? vNode(xOp, p[2]) - vNode(xOp, p[3]) : xOp[branchIdx[el.ref]];
+        addItem(el.name, 'GAIN', el.val, -(da * ctrl));
       } else if (el.kind === 'D') {
-        const [Is, nVt, bv, ibv, hasBv] = diodeParams(el).junction;
-        const vd = vNode(xOp, at(el)[0]) - vNode(xOp, at(el)[1]);
-        const [ikf, isr, vtr, , , vj, mj] = diodeParams(el).rest, slope = knee => SEL.diode_all(vd, Is, nVt, ...NO_BREAKDOWN, 0, knee, isr, vtr, 0, 0, vj, mj)[1];
-        let dfDis = SEL.diode_i_z(vd, Is, nVt, ...NO_BREAKDOWN, 0) / Math.max(1e-30, Is);
-        if (ikf > 0) dfDis *= slope(ikf) / Math.max(1e-300, slope(0));
-        const a1 = vNode(adj, at(el)[0]), a2 = vNode(adj, at(el)[1]);
-        const dvDis = -((a1 - a2) * dfDis);
-        items.push({element: el.name, param: 'IS', value: Is, dvDp: dvDis, norm: dvDis * Is});
-        if (hasBv > 0.5) {
-          const uz = -(vd + bv) / nVt, dfDbv = (ibv / nVt) * Math.exp(Math.min(uz, 80));
-          const dvDbv = -((a1 - a2) * dfDbv);
-          items.push({element: el.name, param: 'BV', value: bv, dvDp: dvDbv, norm: dvDbv * bv});
+        const mp = modelOf(el, 'd').params, dp = diodeParams(el);
+        const [IsT, , bv, , hasBv] = dp.junction, vd = vNode(xOp, p[0]) - vNode(xOp, p[1]);
+        const [dIs, dNvt, dBv] = SEL.diode_sens(vd, ...dp.junction, gmin, ...dp.rest);
+        const is0 = mp.is ?? 1e-14, n0 = mp.n ?? 1, tEl = tempOf(el), lk = cards.leak(mp.eg ?? 1.11, mp.xti ?? 3, tEl, tnom);
+        addItem(el.name, 'IS', is0, -da * dIs * (IsT / Math.max(1e-300, is0)));
+        addItem(el.name, 'N', n0, -da * (dNvt * cards.thermal(tEl) - dIs * ((IsT * lk) / (n0 * n0))));
+        if (hasBv > 0.5) addItem(el.name, 'BV', bv, -da * dBv);
+      } else if (el.kind === 'M') {
+        const mp = modelOf(el, 'nmos').params, m = mosParams(el), [nd, , ns] = p, daDs = vNode(adj, nd) - vNode(adj, ns);
+        const [w0, lEff, cox] = mosSize(el), l0 = el.extra?.l ?? mp.l ?? 100e-6, v = mosBias(el, xOp, m.pol);
+        if (m.ekv) {
+          const [, , , beta, lam0, , ivc] = m.channel, [dVto, dBeta, dLam, dIvc] = SEL.ekv_sens(...v, ...m.channel);
+          const vto0 = mp.vto ?? mp.vt0 ?? 0.7 * m.pol, kp0 = mp.kp ?? 1.2e-4;
+          addItem(el.name, 'VTO', vto0, -daDs * dVto);
+          addItem(el.name, 'KP', kp0, -daDs * m.pol * (beta / Math.max(1e-300, kp0)) * dBeta);
+          addItem(el.name, 'LAMBDA', lam0, -daDs * m.pol * dLam);
+          addItem(el.name, 'W', w0, -daDs * m.pol * (beta / Math.max(1e-300, w0)) * dBeta);
+          addItem(el.name, 'L', l0, daDs * m.pol * ((beta / lEff) * dBeta + (ivc / lEff) * dIvc));
+        } else {
+          const [vth, beta, lam0] = m.channel, [dVt, dKp, dLam] = SEL.mos_sens(v[0] - v[2], v[1] - v[2], v[3] - v[2], ...m.channel);
+          const kp0 = mp.kp ?? (cox > 0 ? (mp.uo ?? 600) * 1e-4 * cox : 2e-5), vto0 = mp.vto ?? mp.vt0 ?? m.pol * vth;
+          addItem(el.name, 'VTO', vto0, -daDs * dVt);
+          addItem(el.name, 'KP', kp0, -daDs * m.pol * (beta / Math.max(1e-300, kp0)) * dKp);
+          addItem(el.name, 'LAMBDA', lam0, -daDs * m.pol * dLam);
+          addItem(el.name, 'W', w0, -daDs * m.pol * (beta / Math.max(1e-300, w0)) * dKp);
+          addItem(el.name, 'L', l0, daDs * m.pol * (beta / lEff) * dKp);
         }
+      } else if (el.kind === 'J') {
+        const mp = modelOf(el, 'njf').params, {pol, channel: [vto0, betaS, lam0]} = jfetParams(el), [nd, ng, ns] = p;
+        const daDs = vNode(adj, nd) - vNode(adj, ns), beta0 = mp.beta ?? 1e-4;
+        const [dVto, dBeta, dLam] = SEL.jfet_sens(pol * (vNode(xOp, ng) - vNode(xOp, ns)), pol * (vNode(xOp, nd) - vNode(xOp, ns)), vto0, betaS, lam0, 0);
+        addItem(el.name, 'VTO', vto0, -daDs * pol * dVto);
+        addItem(el.name, 'BETA', beta0, -daDs * pol * (betaS / Math.max(1e-300, beta0)) * dBeta);
+        addItem(el.name, 'LAMBDA', lam0, -daDs * pol * dLam);
+      } else if (el.kind === 'Q') {
+        const mp = modelOf(el, 'npn').params, bp = bjtParams(el), [nc, nb, ne] = p;
+        const dac = vNode(adj, nc) - vNode(adj, ne), dab = vNode(adj, nb) - vNode(adj, ne);
+        const [IsT, , , bfT, , iva] = bp.currents;
+        const [dicIs, dibIs, dicBf, dibBf, dicIva, dibIva] = SEL.bjt_sens(...bjtBias(el, xOp, bp.pol), ...bp.currents, gmin);
+        const is0 = mp.is ?? 1e-16, bf0 = mp.bf ?? 100, vaf0 = mp.vaf ?? mp.va ?? 0;
+        addItem(el.name, 'IS', is0, -bp.pol * (dac * dicIs + dab * dibIs) * (IsT / Math.max(1e-300, is0)));
+        addItem(el.name, 'BF', bf0, -bp.pol * (dac * dicBf + dab * dibBf) * (bfT / Math.max(1e-300, bf0)));
+        if (vaf0 > 0) addItem(el.name, 'VAF', vaf0, bp.pol * (dac * dicIva + dab * dibIva) * (iva * iva));
       }
     }
     return {kind: 'sens', outNode, vOut: xOp[outI], items};
@@ -1311,19 +1379,23 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
         const [sk, pts, fstart, fstop] = args;
         const freq = freqGrid(sk, pts, fstart, fstop), nTot = freq.length;
         const {Cac, br, bi} = buildAcReactive(opBase.x);
-        const columns = () => nodes.map(() => new Float64Array(nTot)), named = cols => Object.fromEntries(nodes.map((k, i) => [`v(${k})`, cols[i]]));
-        const re = columns(), im = columns(), magDb = columns(), phaseDeg = columns();
+        const extBranches = branchElems.filter(e => !e.name.includes('#'));
+        const columns = m => Array.from({length: m}, () => new Float64Array(nTot));
+        const namedNodes = cols => Object.fromEntries(nodes.map((k, i) => [`v(${k})`, cols[i]]));
+        const allKeys = [...nodes.map(k => [`v(${k})`, nodeIdx[k]]), ...extBranches.map(e => [`i(${e.name})`, branchIdx[e.name]])];
+        const reAll = columns(allKeys.length), imAll = columns(allKeys.length), magDb = columns(nodes.length), phaseDeg = columns(nodes.length);
         for (let k = 0; k < nTot; k++) {
           const w = 2 * Math.PI * freq[k];
           const [xr, xi] = lu.factor(JdcBase, Cac.map(c => w * c)).solve(br, bi);
-          for (let i = 0; i < nodes.length; i++) { re[i][k] = xr[i]; im[i][k] = xi[i]; }
+          for (let i = 0; i < allKeys.length; i++) { const idx = allKeys[i][1]; reAll[i][k] = xr[idx]; imAll[i][k] = xi[idx]; }
         }
         for (let i = 0; i < nodes.length; i++) for (let k = 0; k < nTot; k++) {
-          const vr = re[i][k], vi = im[i][k];
+          const vr = reAll[i][k], vi = imAll[i][k];
           magDb[i][k] = 20 * Math.log10(Math.max(1e-30, Math.sqrt(vr * vr + vi * vi)));
           phaseDeg[i][k] = (Math.atan2(vi, vr) * 180) / Math.PI;
         }
-        results.ac = {kind: 'ac', freq, magDb: named(magDb), phaseDeg: named(phaseDeg), re: named(re), im: named(im), op: results.op.values, worstKcl: opBase.kclErr};
+        const namedAll = cols => Object.fromEntries(allKeys.map(([k], i) => [k, cols[i]]));
+        results.ac = {kind: 'ac', freq, magDb: namedNodes(magDb), phaseDeg: namedNodes(phaseDeg), re: namedAll(reAll), im: namedAll(imAll), op: results.op.values, worstKcl: opBase.kclErr};
       } else if (kind === 'tran') {
         if (deck.digital && !openDigital) throw new Error('this deck needs digital.mjs: call useDigital(openDigital) first');
         results.tran = {...runTran(...args, {bridge: deck.digital ? openDigital(deck, nodeIdx) : null}), op: results.op.values};

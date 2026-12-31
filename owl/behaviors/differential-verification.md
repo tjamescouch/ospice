@@ -1,12 +1,12 @@
 # differential-verification
 
-continuous oracle verification holding both the python reference solver and the browser javascript solver against closed-form physics, `ngspice`, and `iverilog`.
+continuous dual-oracle verification holding both the python reference solver and the browser javascript solver side-by-side against closed-form physics, `ngspice`, and `iverilog`.
 
 ## flow
 
-1. closed-form checks cover the reference circuits, the `.sens` gradients, Millar co-content stationary points, `LEVEL=44` charge-pump conservation, and flicker-noise formulas.
+1. dual-oracle benchmarks run both `ospice` engines alongside `ngspice` and independent non-`.sel` closed-form or Radau state-space solvers (`src/reference.py`) across Shockley diode Lambert-W operating points, Millar co-content stationary points (`< 1e-10 V`), Ebers-Moll BJTs, 5-region CMOS inverter DC transfer curves and Miller `.ac` Bode responses, symbolic `.sens` derivatives across all devices, `LEVEL=44` charge-pump conservation, flicker-noise formulas, RC and 3-regime RLC step transients, `EXP` and `SFFM` waveforms, stiff Shockley diode rectifiers under Trapezoidal and Gear-2, and 3-stage/5-stage CMOS ring oscillators.
 2. seeded fuzz generator writes `250` decks, `35` or `36` from each of `7` families (passive ladders, diode/Zener clippers, MOSFET stages, CMOS stages, Gummel-Poon BJTs, JFETs, coupled transformers), each with `.op` and one of `.dc` (`63`), `.ac` (`63`), `.tran` (`62`), or `.noise` (`62`).
-3. `ngspice`, the python reference solver, and the browser solver evaluate every fuzz deck and every built-in preset independently, and both engines must be within these limits at every point of every node voltage and source current [partial: neither engine reports source currents in `.ac`, so only node voltages are compared there]:
+3. `ngspice`, the python reference solver, and the browser solver evaluate every fuzz deck and every built-in preset independently, and both engines must be within these limits at every point of every node voltage and source current:
 
    > `.op`, `.dc`, `.ac`: `1e-6` relative plus `1e-9` V or A. `.noise`: `1e-6` relative, no floor. `.tran`: `5e-3` of the trace's largest magnitude plus `1e-9`.
 
@@ -20,4 +20,4 @@ continuous oracle verification holding both the python reference solver and the 
 
 - `ngspice` is not settled on a transient: the oracle runs it at `8` and at `32` steps per output step and judges the deck only when its own answer moves by at most half the limit; otherwise the run fails with an error, not a status.
 - untrusted external SPICE deck contains shell escapes or host file reads: the sanitizer strips `.control` blocks and `*#` lines, keeps only the analyses a block asks for, and refuses a first line that is a command, unknown cards, parts that read files, and includes outside the repository, before `ngspice` executes.
-- a circuit has more than one operating point, as `own/opamp-latch` does with its positive feedback: an engine may settle on another than `ngspice` and still be `ok`, if that point is one the deck lists as known, satisfies the circuit equations within the Newton tolerance of [mna-solver](../components/mna-solver.md), and is stable; the report calls it "another valid point", never a match with `ngspice`, and a point the deck does not list is `wrong` [not-implemented: decks list no known points, stability is not checked, and `own/opamp-latch` is recorded as `wrong` in both engines]
+- a circuit has more than one operating point, as `own/opamp-latch` does with its positive feedback: an engine may settle on another than `ngspice` and still be `ok`, if that point is one the deck lists as known, satisfies the circuit equations within the Newton tolerance of [mna-solver](../components/mna-solver.md), and is stable; the report calls it "another valid point", never a match with `ngspice`, and a point the deck does not list is `wrong` [not-implemented: decks list no known points, stability is not checked, and `own/opamp-latch` is recorded as `wrong` in both engines].

@@ -50,6 +50,9 @@ diode_gd(v, Is, nVt, bv, ibv, hasBv, gmin, ikf, isr, vtr, tt, cj0, phi0, mj) = '
 diode_qd(v, Is, nVt, bv, ibv, hasBv, gmin, ikf, isr, vtr, tt, cj0, phi0, mj) =
   tt * diode_id(v, Is, nVt, bv, ibv, hasBv, 0.0, ikf, isr, vtr, tt, cj0, phi0, mj) + diode_q_dep(v, cj0, phi0, mj)
 diode_cd(v, Is, nVt, bv, ibv, hasBv, gmin, ikf, isr, vtr, tt, cj0, phi0, mj) = '[v] diode_qd(v, Is, nVt, bv, ibv, hasBv, gmin, ikf, isr, vtr, tt, cj0, phi0, mj)
+diode_id_Is(v, Is, nVt, bv, ibv, hasBv, gmin, ikf, isr, vtr, tt, cj0, phi0, mj)  = '[Is]  diode_id(v, Is, nVt, bv, ibv, hasBv, gmin, ikf, isr, vtr, tt, cj0, phi0, mj)
+diode_id_nVt(v, Is, nVt, bv, ibv, hasBv, gmin, ikf, isr, vtr, tt, cj0, phi0, mj) = '[nVt] diode_id(v, Is, nVt, bv, ibv, hasBv, gmin, ikf, isr, vtr, tt, cj0, phi0, mj)
+diode_id_bv(v, Is, nVt, bv, ibv, hasBv, gmin, ikf, isr, vtr, tt, cj0, phi0, mj)  = '[bv]  diode_id(v, Is, nVt, bv, ibv, hasBv, gmin, ikf, isr, vtr, tt, cj0, phi0, mj)
 
 -- 2. Shichman-Hodges (SPICE Level-1) MOSFET: symmetric under drain-source reversal (vds < 0).
 --    Caller passes pol * V_gs, pol * V_ds, pol * V_bs (pol = +1 NMOS, -1 PMOS).
@@ -72,6 +75,9 @@ mos_ids(vgs, vds, vbs, vt, kp, lam, gam, phi) =
 mos_gm(vgs, vds, vbs, vt, kp, lam, gam, phi)  = '[vgs] mos_ids(vgs, vds, vbs, vt, kp, lam, gam, phi)
 mos_gds(vgs, vds, vbs, vt, kp, lam, gam, phi) = '[vds] mos_ids(vgs, vds, vbs, vt, kp, lam, gam, phi)
 mos_gmb(vgs, vds, vbs, vt, kp, lam, gam, phi) = '[vbs] mos_ids(vgs, vds, vbs, vt, kp, lam, gam, phi)
+mos_ids_vt(vgs, vds, vbs, vt, kp, lam, gam, phi)  = '[vt]  mos_ids(vgs, vds, vbs, vt, kp, lam, gam, phi)
+mos_ids_kp(vgs, vds, vbs, vt, kp, lam, gam, phi)  = '[kp]  mos_ids(vgs, vds, vbs, vt, kp, lam, gam, phi)
+mos_ids_lam(vgs, vds, vbs, vt, kp, lam, gam, phi) = '[lam] mos_ids(vgs, vds, vbs, vt, kp, lam, gam, phi)
 
 -- Channel thermal noise conductance for NLEV = 3: the noise is (8/3) k T times this, which is right in
 -- the linear region too, where (8/3) k T g_m falls to zero.
@@ -116,6 +122,9 @@ jfet_ids(vgs, vds, vto, beta, lam, gmin) =
 
 jfet_gm(vgs, vds, vto, beta, lam, gmin)  = '[vgs] jfet_ids(vgs, vds, vto, beta, lam, gmin)
 jfet_gds(vgs, vds, vto, beta, lam, gmin) = '[vds] jfet_ids(vgs, vds, vto, beta, lam, gmin)
+jfet_ids_vto(vgs, vds, vto, beta, lam, gmin)  = '[vto]  jfet_ids(vgs, vds, vto, beta, lam, gmin)
+jfet_ids_beta(vgs, vds, vto, beta, lam, gmin) = '[beta] jfet_ids(vgs, vds, vto, beta, lam, gmin)
+jfet_ids_lam(vgs, vds, vto, beta, lam, gmin)  = '[lam]  jfet_ids(vgs, vds, vto, beta, lam, gmin)
 
 -- 4. Gummel-Poon BJT. The normalized base charge qb divides the transport current and the forward
 --    diffusion charge; it holds the Early effect (iva = 1/VAF, ivb = 1/VAR) and high-level injection
@@ -143,6 +152,12 @@ bjt_ic_be(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gm
 bjt_ic_bc(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin) = '[vbc] bjt_ic(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin)
 bjt_ib_be(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin) = '[vbe] bjt_ib(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin)
 bjt_ib_bc(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin) = '[vbc] bjt_ib(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin)
+bjt_ic_Is(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin)  = '[Is]  bjt_ic(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin)
+bjt_ib_Is(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin)  = '[Is]  bjt_ib(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin)
+bjt_ic_bf(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin)  = '[bf]  bjt_ic(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin)
+bjt_ib_bf(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin)  = '[bf]  bjt_ib(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin)
+bjt_ic_iva(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin) = '[iva] bjt_ic(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin)
+bjt_ib_iva(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin) = '[iva] bjt_ib(vbe, vbc, Is, vf, vr, bf, br, iva, ivb, ikf, ikr, ise, ve, isc, vc, gmin)
 
 -- Base-emitter charge. Through qb it depends on v_bc as well, so it has two capacitances. The transit
 -- time rises at high current and low v_bc: xtf = XTF, ivtf = 1 / (1.44 VTF), itf = ITF.
@@ -191,6 +206,10 @@ ekv_gg(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut) = '[vg] ekv_ids(v
 ekv_gd(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut) = '[vd] ekv_ids(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut)
 ekv_gs(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut) = '[vs] ekv_ids(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut)
 ekv_gb(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut) = '[vb] ekv_ids(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut)
+ekv_ids_vto(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut)  = '[vto]  ekv_ids(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut)
+ekv_ids_beta(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut) = '[beta] ekv_ids(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut)
+ekv_ids_lam(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut)  = '[lam]  ekv_ids(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut)
+ekv_ids_ivc(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut)  = '[ivc]  ekv_ids(vg, vd, vs, vb, vto, phi, gam, beta, lam, eta, ivc, ut)
 
 -- Ward-Dutton split of the inversion charge, in units of cox * ut: the share of the end whose
 -- own normalized charge is xa. The two ends add up to the whole channel.

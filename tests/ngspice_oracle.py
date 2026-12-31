@@ -29,7 +29,25 @@ PLOTS = {
     "AC Analysis": "ac",
     "Transient Analysis": "tran",
     "Noise Spectral Density Curves": "noise",
+    "Sensitivity Analysis": "sens",
 }
+
+_SUFFIX = (
+    ("meg", 1e6), ("mil", 25.4e-6), ("t", 1e12), ("g", 1e9), ("x", 1e6), ("k", 1e3),
+    ("m", 1e-3), ("u", 1e-6), ("n", 1e-9), ("p", 1e-12), ("f", 1e-15),
+)
+
+
+def _spice_float(tok: str) -> float:
+    s = tok.strip().strip("{}")
+    m = re.match(r"^([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)([a-zA-Z]*)$", s)
+    if not m:
+        return float(s)
+    v, suf = float(m.group(1)), m.group(2).lower()
+    for k, scale in _SUFFIX:
+        if suf.startswith(k):
+            return v * scale
+    return v
 
 
 class NgspiceError(RuntimeError):
@@ -100,13 +118,18 @@ def run(deck: str, vt: float, gmin: float = 1e-12, tran_refine: int = 32) -> dic
     out = [lines[0], f".options {tols} trtol=1 itl1=500 itl2=500 itl4=200 "
                      f"gmin={gmin:g} temp={temp:.12g} tnom={temp:.12g}"]
     for ln in lines[1:]:
-        if ln.lower().startswith(".tran"):
-            _, tstep, tstop = ln.split()[:3]
-            ln = f".tran {tstep} {tstop} 0 {float(tstep) / tran_refine:.9g}"
+        if ln.lower().split()[:1] == [".tran"]:
+            raw_toks = ln.split(";")[0].split()[1:]
+            uic = " uic" if any(t.lower() == "uic" for t in raw_toks) else ""
+            nums = [_spice_float(t) for t in raw_toks if t.lower() != "uic"]
+            tstep, tstop = nums[0], nums[1]
+            tstart = nums[2] if len(nums) > 2 else 0.0
+            tmax = min(nums[3], tstep / tran_refine) if len(nums) > 3 and nums[3] > 0 else tstep / tran_refine
+            ln = f".tran {tstep:.12g} {tstop:.12g} {tstart:.12g} {tmax:.9g}{uic}"
         out.append(ln)
     blob, log = _batch("\n".join(out) + "\n", raw=True)
     res = {PLOTS[p["name"]]: p["data"] for p in parse_raw(blob) if p["name"] in PLOTS}
-    want = {m.lower() for m in re.findall(r"^\.(op|dc|ac|tran|noise)\b", deck, flags=re.M | re.I)}
+    want = {m.lower() for m in re.findall(r"^\.(op|dc|ac|tran|noise|sens)\b", deck, flags=re.M | re.I)}
     if want - set(res):
         raise NgspiceError(f"ngspice returned no {sorted(want - set(res))} plot\n{log[-2000:]}")
     return res

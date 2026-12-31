@@ -1,6 +1,6 @@
 # ospice
 
-browser-native analog spice circuit simulator and monochrome crt oscilloscope whose semiconductor device equations and jacobians are derived symbolically from selection calculus.
+browser-native analog spice circuit simulator and monochrome crt oscilloscope in the [Thoughtscape](https://github.com/tjamescouch/thoughtscape) instrument suite whose semiconductor device equations and jacobians are derived symbolically from selection calculus.
 
 ## components
 

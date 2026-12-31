@@ -16,7 +16,23 @@ differentiable `.optimize` component sizer and parallel `.mc` Monte Carlo yield 
 - redo in float64 up to `256` trials that float32 cannot settle, and count the rest as failures of the yield
 - name what the shader lacks and solve that deck in float64 on the cpu instead: `B` sources, switches, `XCJC` below `1`, level-1 oxide capacitance in `.ac` or `.tran` targets, and `.tran ... uic`
 - sweep full process-voltage-temperature (`PVT`) yield corners across `4,096` WebGPU lanes—coupling foundry corner `.lib` model sets (`TT`/`FF`/`SS`/`FS`/`SF`), correlated die-level global process shifts plus Pelgrom `1/sqrt(W*L)` local mismatch, supply rail tolerances, and multi-temperature `-40..125 C` device scaling in a single GPU dispatch [not-implemented: `.mc` currently draws independent uniform or Gaussian element/model tolerances at a single operating temperature without correlated `PVT` corner + temperature + Pelgrom mismatch tensors]
-- stream precompiled `2,048`-circuit transient ensembles directly into the phosphor oscilloscope display
+- stream precompiled `2,048`-circuit transient ensembles (`sel/ensemble.sel` + `sel/live.sel`) directly into the phosphor oscilloscope display while tracking per-step KCL RMS residual balance:
+
+```math
+\begin{aligned}
+i_{L,m}^{(t)} &= \frac{i_{L,m}^{(t-1)} + \Delta t\,L_m^{-1}\big(V_{\mathrm{amp}}\sin(\omega t) - v_{1,m}^{(t-1)}\big)}{1 + \Delta t\,L_m^{-1} R_{s,m}}, \qquad \mathbf{q}_t = \mathrm{step\_one}(\mathbf{q}_{t-1}) \\
+\mathrm{ledger}_t &= \sqrt{\frac{1}{M}\sum_{m=0}^{M-1}\left(\left|\frac{C_{1,m}}{\Delta t}(v_{1,m}^{(t)} - v_{1,m}^{(t-1)}) - i_{L,m}^{(t)} + I_{D,m}\right| + \left|\frac{C_{2,m}}{\Delta t}(v_{2,m}^{(t)} - v_{2,m}^{(t-1)}) + G_{\mathrm{load},m} v_{2,m}^{(t)} - I_{D,m}\right|\right)^2}
+\end{aligned}
+```
+
+```sel
+kcl_rms_fn(q0, q1) = sqrt((+[m] kcl_res(q0, q1)[m]^2) / M_count)
+
+advance(q0) = (q[steps], ledger)
+  where q[t: 0..steps] = step_one(q[t-1])
+        q[0] = q0
+        ledger[t: 0..steps] = kcl_rms_fn(q[max(0, t-1)], q[t])
+```
 
 ## interfaces
 

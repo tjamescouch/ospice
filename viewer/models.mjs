@@ -47,7 +47,7 @@ function junction(phi, mj, temp, tnom) {
   return [now, grow(temp, now) / grow(tnom, phi)];
 }
 // ln of the factor on a saturation current, before the emission coefficient divides it.
-const leak = (eg, xti, temp, tnom) => ((temp / tnom - 1) * eg) / thermal(temp) + xti * Math.log(temp / tnom);
+export const leak = (eg, xti, temp, tnom) => ((temp / tnom - 1) * eg) / thermal(temp) + xti * Math.log(temp / tnom);
 export const temperature = (extra, temp) => (extra?.temp !== undefined ? extra.temp + ZERO_C : temp + (extra?.dtemp ?? 0));
 const size = extra => (extra?.area ?? 1) * (extra?.m ?? 1);
 

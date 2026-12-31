@@ -196,8 +196,12 @@ R3 n1 0 2k
     sol = p.run("op")
     assert sol.converged
     v_var = np.asarray(sol.value, dtype=np.float64)
-    assert abs(v_var[0] - mna["v(n0)"]) < 1e-9
-    assert abs(v_var[1] - mna["v(n1)"]) < 1e-9
+    import ngspice_oracle
+    ng_op = ngspice_oracle.run(deck, vt=ospice.VT_NOM, gmin=ospice.GMIN_DEFAULT)["op"]
+    assert abs(v_var[0] - mna["v(n0)"]) < 1e-10
+    assert abs(v_var[1] - mna["v(n1)"]) < 1e-10
+    assert abs(mna["v(n0)"] - float(ng_op["v(n0)"][0])) < 1e-10
+    assert abs(mna["v(n1)"] - float(ng_op["v(n1)"][0])) < 1e-10
 
 
 def test_rlc_ac_and_tran_against_exact_theory():

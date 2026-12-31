@@ -46,6 +46,11 @@ DEVICE_SPECS: list[tuple[str, list[str]]] = [
     ("ekv_channel", [*TERMINALS, "vto", "phi", "gam", "beta", "lam", "eta", "ivc", "ut"]),
     ("ekv_charge", [*TERMINALS, "vto", "phi", "gam", "eta", "cox", "ut"]),
     ("ekv_gn", [*TERMINALS, "vto", "phi", "gam", "beta", "eta", "ut"]),
+    ("diode_sens", ["v", "Is", "nVt", "bv", "ibv", "hasBv", "gmin", "ikf", "isr", "vtr", "tt", "cj0", "phi0", "mj"]),
+    ("mos_sens", ["vgs", "vds", "vbs", "vt", "kp", "lam", "gam", "phi"]),
+    ("jfet_sens", ["vgs", "vds", "vto", "beta", "lam", "gmin"]),
+    ("bjt_sens", ["vbe", "vbc", "Is", "vf", "vr", "bf", "br", "iva", "ivb", "ikf", "ikr", "ise", "ve", "isc", "vc", "gmin"]),
+    ("ekv_sens", [*TERMINALS, "vto", "phi", "gam", "beta", "lam", "eta", "ivc", "ut"]),
 ]
 
 TABLES = ["Rs", "L_inv", "C1", "C2", "Gload", "Is_m"]
