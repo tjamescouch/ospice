@@ -41,7 +41,7 @@ Level-1 Shichman–Hodges and constant/junction-only gate capacitances cannot ca
 - **3.2** Extend `bjt_*` in `sel/devices.sel` to full Gummel–Poon base-charge modulation ($q_b$ high-level injection knee `IKF`/`IKR` and terminal resistances `RB`, `RC`, `RE` as internal MNA nodes).
   - **Status**: built in both engines (`tests/test_gummel_poon.py`), with `NF`/`NR`, `VAR` and the leakage pairs as well. 12 random two-stage amplifiers and sweeps through forward, saturated and inverse operation match ngspice at the corpus limits. `RB` is constant: `RBM`/`IRB` are not modelled.
 - **3.3** Add `1/f` flicker noise (`KF`, `AF`) to `D`, `M`, `J`, and `Q` inside `run_noise` / `computeNoise`.
-  - **Status**: built in both engines for all four devices, matching ngspice at `1e-6` (`tests/test_flicker.py`). The MOSFET takes `NLEV` 0 to 3 with ngspice's default of 2. ngspice has no `LEVEL=44`, so flicker on the EKV model is checked against its formula only.
+  - **Status**: built in both engines for all four devices, matching ngspice at `1e-6` (`tests/test_flicker.py`). The MOSFET takes `NLEV` 0 to 3 with ngspice's default of 2. That is the default MOS1 law in ngspice-45 (`mos1noi.c`, `sqrt(coxSquared)` = Cox). ngspice-42 has no `NLEV` and uses the older SPICE3 law `KF |Id|^AF / (f W m Leff Cox^2)`, so the same decks disagree with 42 by about `10^3` in amplitude. CI (`ubuntu-latest`) installs ngspice-45.2. ngspice has no `LEVEL=44`, so flicker on the EKV model is checked against its formula only.
 - **Done when**: subthreshold slope measures `n * 60 mV/dec` at 300 K, charge-pump decks conserve total nodal charge to `< 1e-14 C` over 1,000 cycles, and `ngspice` Level-1 / GP benchmarks match.
 
 ### 4. Differentiable Circuit Sizing (`argmin` over SPICE Netlists)
