@@ -217,7 +217,7 @@ function tables(c, plan, outs, trials, complex, steps = [{x: c.x0}]) {
   const [T, ti] = pack(ints, Int32Array), [K, kf] = pack(floats, Float32Array);
   for (let e = 0; e < c.devices.length; e++) ti[T.dev + 23 * e + 1] += K.par;
   const shape = {trials, dim: c.dim, nNodes: c.ckt.nNodes, nnz: c.nnz, nVar: c.varied.length, nSrc: c.src.length, nDev: c.devices.length, nIc: c.ic.length / 2, nOut: outs.length,
-    nL: plan.Li.length, nU: plan.Ui.length, T, K, V: c.V.at, complex, kinds: [...new Set(c.devices.map(d => d.kind))].join(''), gmin: 1e-12, maxIter: 40};
+    nL: plan.Li.length, nU: plan.Ui.length, T, K, V: c.V.at, complex, kinds: [...new Set(c.devices.map(d => d.kind))].join(''), gmin: c.ckt.deck.gmin, maxIter: 40};
   return {ti, kf, ...kernel(shape)};
 }
 

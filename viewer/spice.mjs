@@ -5,7 +5,7 @@
 import * as SEL from './devices.sel.mjs';
 import {optimize, parseOptimize, parseTargets} from './optimize.mjs';
 import {parseMc} from './mc.mjs';
-import {Accumulator, Pattern, SparseLU} from './sparse.mjs';
+import {Accumulator, Pattern, SparseLU, singular} from './sparse.mjs';
 import * as cards from './models.mjs';
 import * as expr from './expr.mjs';
 import {BOLTZMANN_K, EPS_OX, Q_ELEM} from './models.mjs';
@@ -18,8 +18,11 @@ const TEMP_K = 300.15; // SPICE's default 27 C, for junctions and noise alike
 const DRIFT = 1e-5; // worst allowed nodal KCL imbalance, in amperes
 const NO_BREAKDOWN = [100, 0, 0]; // bv, ibv, hasBv for diode_i_z
 const GMIN_DEFAULT = 1e-12;
+const SINGULAR = 'The circuit has no single solution, its equations are singular: look for a negative resistance or a controlled source that cancels the rest';
+// What a resistor's value divides by: never zero, and of the sign it was given.
+const ohms = r => (Math.abs(r) >= 1e-15 ? r : r < 0 ? -1e-15 : 1e-15);
 const SUFFIX = {
-  meg: 1e6, mil: 25.4e-6, t: 1e12, g: 1e9, x: 1e6, k: 1e3,
+  meg: 1e6, mil: 25.4e-6, t: 1e12, g: 1e9, k: 1e3,
   m: 1e-3, u: 1e-6, n: 1e-9, p: 1e-12, f: 1e-15,
 };
 
@@ -30,7 +33,7 @@ export function parseVal(tok, params = null) {
   if (!m) throw new Error(`Cannot parse SPICE value: ${tok}`);
   const val = Number(m[1]), suf = m[2].toLowerCase();
   if (!suf) return val;
-  for (const k of ['meg', 'mil', 't', 'g', 'x', 'k', 'm', 'u', 'n', 'p', 'f']) {
+  for (const k of ['meg', 'mil', 't', 'g', 'k', 'm', 'u', 'n', 'p', 'f']) {
     if (suf.startsWith(k)) return val * SUFFIX[k];
   }
   return val;
@@ -59,8 +62,15 @@ function evalWave(wave, t) {
     if (tau < tr + pw + tf) return v2 + (v1 - v2) * ((tau - tr - pw) / tf);
     return v1;
   }
+  if (wave.kind === 'exp') {
+    const [v1, v2, td1 = Infinity, tau1 = 1, td2 = Infinity, tau2 = 1] = a;
+    return v1 + (v2 - v1) * (Math.expm1(-Math.max(0, t - td2) / tau2) - Math.expm1(-Math.max(0, t - td1) / tau1));
+  }
+  if (wave.kind === 'sffm') {
+    const [vo, va, fc, mdi, fs, td = 0, phaseM = 0, phaseC = 0] = a, w = 2 * Math.PI * (t - td), rad = Math.PI / 180;
+    return t <= td ? 0 : vo + va * Math.sin(w * fc + phaseC * rad + Math.min(mdi, fc / fs) * Math.sin(w * fs + phaseM * rad));       // as in ngspice: before TD nothing, VO included
+  }
   if (wave.kind === 'pwl') {
-    if (a.length < 2) return 0;
     if (t <= a[0]) return a[1];
     if (t >= a[a.length - 2]) return a[a.length - 1];
     for (let i = 0; i < a.length - 2; i += 2) {
@@ -72,6 +82,20 @@ function evalWave(wave, t) {
   return 0;
 }
 
+// A waveform with the values that a missing or zero one stands for, which SPICE takes from the .tran line.
+function complete({kind, args}, tstep, tstop) {
+  const a = [...args], fill = n => { while (a.length < n) a.push(0); };
+  if (kind === 'sin') { fill(3); a[2] ||= 1 / tstop; }
+  else if (kind === 'pulse') {
+    if (a.length === 5) a.push(0);                         // as in ngspice 47: with TF but no PW, down again at once
+    fill(5); a[3] ||= tstep; a[4] ||= tstep;
+  } else if (kind === 'exp') { fill(6); a[2] ||= tstep; a[3] ||= tstep; a[4] ||= a[2] + tstep; a[5] ||= tstep; }
+  return {kind, args: a};
+}
+
+// The highest frequency in a waveform, of those that no corner shows.
+const fastest = ({kind, args: a}) => (kind === 'sffm' ? a[2] + Math.min(a[3] * a[4], a[2]) : kind === 'sin' ? a[2] ?? 0 : 0);
+
 // Times in (0, tstop) where a waveform's slope jumps.
 function waveCorners(wave, tstop) {
   if (!wave) return [];
@@ -79,6 +103,8 @@ function waveCorners(wave, tstop) {
   let out = [];
   if (wave.kind === 'sin') out = a.length > 3 ? [a[3]] : [];
   else if (wave.kind === 'pwl') out = a.filter((_, i) => i % 2 === 0);
+  else if (wave.kind === 'exp') out = [a[2], a[4]].filter(t => t !== undefined);
+  else if (wave.kind === 'sffm') out = a.slice(5, 6);
   else if (wave.kind === 'pulse') {
     const td = a[2] ?? 0, tr = (a[3] ?? 0) > 0 ? a[3] : 1e-12, tf = (a[4] ?? 0) > 0 ? a[4] : 1e-12, pw = a[5] ?? 1e9;
     const per = (a[6] ?? 0) > 0 ? a[6] : pw + tr + tf + 1e9, n = Math.trunc(Math.max(0, tstop - td) / per) + 1;
@@ -101,29 +127,31 @@ function newtonPoly(ts, d, t) {
   return v;
 }
 
+// How many values each waveform takes.
+const WAVES = {sin: [2, 6], sine: [2, 6], pulse: [2, 7], pwl: [2, Infinity], exp: [2, 6], sffm: [5, 8]};
+
 function parseSourceSpec(rest, params) {
-  let dc = 0, acMag = 0, acPhase = 0, wave = null, dcExplicit = false;
-  const mw = rest.match(/\b(sin|pulse|pwl)\s*\(([^)]*)\)/i);
-  if (mw) {
-    const kind = mw[1].toLowerCase();
-    const args = mw[2].trim().split(/[\s,]+/).filter(Boolean).map(x => parseVal(x, params));
-    wave = {kind, args};
-    rest = (rest.slice(0, mw.index) + ' ' + rest.slice(mw.index + mw[0].length)).trim();
+  let dc = null, acMag = 0, acPhase = 0, wave = null, at = 0, bare = false;
+  const toks = rest.replace(/\b(dc|ac)\s*=/gi, ' $1 ').split(/[\s,()]+/).filter(Boolean);
+  const number = () => { if (at < toks.length) try { const v = parseVal(toks[at], params); at++; return v; } catch {} return null; };
+  while (at < toks.length) {
+    const word = toks[at].toLowerCase(), plain = dc === null ? number() : null;
+    if (plain !== null) { dc = plain; bare = true; continue; }
+    at++;
+    let v;
+    if (word === 'dc' && (v = number()) !== null) dc = bare ? dc : v;       // in ngspice a plain value first wins over DC, and the last DC over the others
+    else if (word === 'ac') { acMag = number() ?? 1; acPhase = number() ?? 0; }
+    else if (Object.hasOwn(WAVES, word) && !wave) {
+      const args = [], [low, high] = WAVES[word], pwl = word === 'pwl';
+      while ((v = number()) !== null) args.push(v);
+      if (args.length < low || args.length > high || (pwl && (args.length % 2 || args.some((t, i) => i % 2 === 0 && i > 0 && t < args[i - 2])))) {
+        throw new Error(`Cannot parse ${word.toUpperCase()}: it needs ${pwl ? 'pairs of a time and a value, in order' : `${low} to ${high} numbers`}`);
+      }
+      if (word === 'sffm' && !(args[2] > 0 && args[4] > 0)) throw new Error('SFFM needs frequencies above zero');
+      wave = {kind: word === 'sine' ? 'sin' : word, args};
+    } else throw new Error(`Unsupported in a source: ${toks[at - 1]}`);
   }
-  const toks = rest.trim().split(/[\s,]+/).filter(Boolean);
-  for (let i = 0; i < toks.length; i++) {
-    const tl = toks[i].toLowerCase();
-    if (tl === 'dc' && i + 1 < toks.length) { dc = parseVal(toks[++i], params); dcExplicit = true; }
-    else if (tl.startsWith('dc=')) { dc = parseVal(toks[i].split('=')[1], params); dcExplicit = true; }
-    else if (tl === 'ac' && i + 1 < toks.length) {
-      acMag = parseVal(toks[++i], params);
-      if (i + 1 < toks.length) { try { acPhase = parseVal(toks[i + 1], params); i++; } catch {} }
-    } else if (!dcExplicit) {
-      try { dc = parseVal(toks[i], params); dcExplicit = true; } catch {}
-    }
-  }
-  if (!dcExplicit && wave) dc = evalWave(wave, 0);
-  return {dc, acMag, acPhase, wave};
+  return {dc: dc ?? (wave ? evalWave(wave, 0) : 0), acMag, acPhase, wave};
 }
 
 // .digital, .a2d and .d2a: a Verilog design between .verilog and .endverilog, and its ports (digital.mjs runs it).
@@ -173,6 +201,40 @@ function parseDigital(lines, verilog, params) {
 
 const normNode = n => (n.toLowerCase() === '0' || n.toLowerCase() === 'gnd' ? '0' : n.toLowerCase());
 
+// The fewest words on each kind of element line.
+const LEAST = {R: 4, C: 4, L: 4, K: 4, V: 3, I: 3, D: 3, J: 4, M: 5, Q: 4, E: 6, G: 6, F: 5, H: 5, B: 4, S: 6, W: 5, X: 2};
+
+// A card, with the number of its first line in the deck. Complaints about it start with that.
+class Line extends String {
+  constructor(text, at) { super(text); this.at = at; }
+}
+function located(line, does) {
+  try { return does(); } catch (e) {
+    if (e.at || !line.at) throw e;
+    const more = e.message.toLowerCase().includes(line.toLowerCase()) ? '' : `, in ${line}`;
+    throw Object.assign(new Error(`line ${line.at}: ${e.message}${more}`), {at: line.at});
+  }
+}
+
+// An E, G, F or H line with VALUE= or POLY as V=<expression> or I=<expression>, and any other line as it is.
+function behavioural(line) {
+  const lead = line[0].toUpperCase();
+  if (!'EGFH'.includes(lead)) return line;
+  const [head, rest] = [line.split(/\s+/).slice(0, 3).join(' '), after(line, 3)], gives = 'EH'.includes(lead) ? 'V' : 'I';
+  let m = rest.match(/^value\s*=\s*(.*)$/i);
+  if (m && !m[1]) throw new Error(`Cannot parse VALUE= without an expression: ${line}`);
+  if (m) return `${head} ${gives}=${m[1]}`;
+  m = rest.match(/^poly\s*\(\s*(\d+)\s*\)(.*)$/i);
+  if (!m) return line;
+  const n = Number(m[1]), toks = m[2].replace(/^[\s,()]+|[\s,()]+$/g, '').split(/[\s,()]+/), each = 'EG'.includes(lead) ? 2 : 1, coefs = toks.slice(each * n);
+  if (n < 1 || coefs.length < 2) throw new Error(`Cannot parse POLY(${n}): it needs ${n * each} names, then two coefficients or more`);       // SPICE2 took a lone one as a gain; ngspice does not
+  const read = Array.from({length: n}, (_, i) => (each === 2 ? `v(${toks[2 * i]},${toks[2 * i + 1]})` : `i(${toks[i]})`));
+  // The products of each degree in SPICE's order, as lists of the variables in them.
+  let terms = [[]];
+  for (let of = terms; terms.length < coefs.length; terms = terms.concat(of)) of = of.flatMap(t => read.map((_, i) => [...t, i]).slice(t.at(-1) ?? 0));
+  return `${head} ${gives}=${coefs.map((c, k) => [`(${c})`, ...terms[k].map(i => read[i])].join('*')).join('+')}`;
+}
+
 // The tokens of a line, with name = value joined.
 const split = line => line.replace(/\s*=\s*/g, '=').split(/\s+/);
 const FLAGS = ['off', 'on'];
@@ -183,7 +245,7 @@ function tail(lead, toks, params, line) {
   const extra = {};
   for (const tok of toks) {
     const at = tok.indexOf('='), k = (at < 0 ? tok : tok.slice(0, at)).toLowerCase(), v = tok.slice(at + 1);
-    if (at >= 0 ? lead === 'R' && (k === 'noisy' || k === 'ac') : FLAGS.includes(k) && 'DQJMS'.includes(lead)) continue;       // nothing here depends on these but where Newton starts
+    if (at < 0 && FLAGS.includes(k) && 'DQJMS'.includes(lead)) continue;       // nothing depends on these but where Newton starts
     if (at >= 0 && k === 'ic' && 'DQJM'.includes(lead)) throw new Error(`Unsupported IC on a device: ${line}`);
     if (at >= 0 ? !(cards.INSTANCE[lead] ?? []).includes(k) : !'DQJ'.includes(lead) || 'area' in extra) throw new Error(`Unsupported setting '${tok}': ${line}`);
     extra[at >= 0 ? k : 'area'] = parseVal(at >= 0 ? v : tok, params);
@@ -207,8 +269,10 @@ function expandSubckts(lines, subckts, models, everywhere, prefix = '', nodeMap 
   };
   const mapEl = raw => (prefix ? `${raw[0]}${prefix}${raw.slice(1).toLowerCase()}` : raw.toLowerCase());
 
-  for (const line of lines) {
-    const lead = line[0].toUpperCase(), toks = split(line);
+  for (const whole of lines) located(whole, () => {
+    const line = behavioural(String(whole)), lead = line === String(whole) ? line[0].toUpperCase() : 'B', toks = split(line);
+    const push = text => out.push(new Line(text.trimEnd(), whole.at));       // a line with nothing after its nodes or model would end in an empty token
+    if (toks.length < (LEAST[lead] ?? 0)) throw new Error(`Cannot parse an incomplete element line: ${whole}`);
     if (lead === 'X') {
       const inst = toks[0].slice(1).toLowerCase();
       const pos = toks.slice(1).filter(t => !t.includes('='));
@@ -222,86 +286,110 @@ function expandSubckts(lines, subckts, models, everywhere, prefix = '', nodeMap 
       out.push(...expandSubckts(sub.body, subckts, models, everywhere, `${prefix}${inst}_`, childMap));
     } else {
       const en = mapEl(toks[0]);
-      if ('RCLD'.includes(lead)) out.push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${toks.slice(3).join(' ')}`);
+      if ('RCLD'.includes(lead)) push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${toks.slice(3).join(' ')}`);
       else if (lead === 'V' || lead === 'I') {
         const rest = line.replace(/^\S+\s+\S+\s+\S+\s*/, '');
-        out.push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${rest}`);
+        push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${rest}`);
       } else if ('QJM'.includes(lead)) {
         const n = lead !== 'J' && toks.length > 4 ? modelAt(toks, lead, models) : 4;
-        out.push([en, ...toks.slice(1, n).map(mapN), ...toks.slice(n)].join(' '));
-      } else if (lead === 'S') out.push([en, ...toks.slice(1, 5).map(mapN), ...toks.slice(5)].join(' '));
-      else if (lead === 'W') out.push([en, ...toks.slice(1, 3).map(mapN), mapEl(toks[3] ?? ''), ...toks.slice(4)].join(' '));
+        push([en, ...toks.slice(1, n).map(mapN), ...toks.slice(n)].join(' '));
+      } else if (lead === 'S') push([en, ...toks.slice(1, 5).map(mapN), ...toks.slice(5)].join(' '));
+      else if (lead === 'W') push([en, ...toks.slice(1, 3).map(mapN), mapEl(toks[3] ?? ''), ...toks.slice(4)].join(' '));
       else if (lead === 'B') {
         const own = (_, kind, ...names) => ` ${kind}(${names.slice(0, 2).filter(Boolean).map(/v/i.test(kind) ? mapN : mapEl).join(',')})`;
-        out.push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${after(line, 3).replace(new RegExp(`(?<![A-Za-z0-9_])${expr.PROBE}`, 'gi'), own)}`);
+        push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${after(line, 3).replace(new RegExp(`(?<![A-Za-z0-9_])${expr.PROBE}`, 'gi'), own)}`);
       } else if (lead === 'E' || lead === 'G') {
-        out.push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${mapN(toks[3])} ${mapN(toks[4])} ${toks.slice(5).join(' ')}`);
+        push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${mapN(toks[3])} ${mapN(toks[4])} ${toks.slice(5).join(' ')}`);
       } else if (lead === 'F' || lead === 'H') {
-        out.push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${mapEl(toks[3])} ${toks.slice(4).join(' ')}`);
+        push(`${en} ${mapN(toks[1])} ${mapN(toks[2])} ${mapEl(toks[3])} ${toks.slice(4).join(' ')}`);
       } else if (lead === 'K') {
-        out.push(`${en} ${mapEl(toks[1])} ${mapEl(toks[2])} ${toks[3]}`);
+        push(`${en} ${mapEl(toks[1])} ${mapEl(toks[2])} ${toks.slice(3).join(' ')}`);
       } else throw new Error(`Unsupported element: ${line}`);
     }
-  }
-  return out.map(line => line.trimEnd());   // a line with nothing after its nodes or model would end in an empty token
+  });
+  return out;
 }
+
+// Requests for output. Every node voltage and source current comes back anyway.
+const OUTPUT = ['.print', '.plot', '.save', '.probe', '.width', '.title', '.backanno'];
+// How many words may follow each analysis.
+const TAKES = {'.op': [0], '.dc': [4, 8], '.ac': [4], '.tran': [2, 3, 4], '.noise': [6, 7], '.sens': [1]};
+// ngspice's name of a node in a subcircuit, x1.x2.n, as it is here: 1_2_n.
+const inside = node => {
+  const parts = node.trim().toLowerCase().split('.'), last = parts.pop();
+  return parts.length && parts.every(x => x[0] === 'x') ? parts.map(x => `${x.slice(1)}_`).join('') + last : normNode(node.trim());
+};
+const probed = tok => inside(tok.match(/^v\s*\(\s*([^)]+?)\s*\)$/i)?.[1] ?? tok);
 
 export function parseDeck(text) {
   let verilog = '';
-  const raw = text.replace(/^[ \t]*\.verilog[ \t]*\r?\n([\s\S]*?)^[ \t]*\.endverilog[ \t]*$/gim, (_, body) => { verilog += body; return ''; }).split(/\r?\n/), digitalLines = [];
+  const raw = text.replace(/^[ \t]*\.verilog[ \t]*\r?\n([\s\S]*?)^[ \t]*\.endverilog[ \t]*$/gim, (all, body) => { verilog += body; return all.replace(/[^\n]/g, ''); }).split(/\r?\n/), digitalLines = [];
   const title = (raw[0] || 'untitled').trim();
   const joined = [];
-  for (let idx = 0; idx < raw.length; idx++) {
-    const s0 = raw[idx].trim();
-    if (idx === 0 && !/^[*.RCLKVIDMJQEGFHX]/i.test(s0)) continue;
+  for (let idx = 1; idx < raw.length; idx++) {             // the first line is the title, whatever it says
     const line = raw[idx].split(/[;$]/)[0].trim();
     if (!line || line.startsWith('*')) continue;
-    if (line.startsWith('+') && joined.length) joined[joined.length - 1] += ' ' + line.slice(1).trim();
-    else joined.push(line);
+    if (line.startsWith('+') && joined.length) joined.push(new Line(`${joined.at(-1)} ${line.slice(1).trim()}`, joined.pop().at));
+    else joined.push(new Line(line, idx + 1));
   }
   const params = {}, models = {}, analyses = [], ic = {}, options = {}, subckts = {}, topLines = [];
-  const nodeset = {}, temps = {}, everywhere = new Set();
+  const nodeset = {}, temps = {}, tempCard = {}, everywhere = new Set();
   let tran = {};
   let optimize = null, mc = null;
   let curSub = null;
   const addModel = line => {
-    const m = line.match(/\.model\s+(\S+)\s+([A-Za-z0-9_]+)\s*\(?([^)]*)\)?/i);
+    const m = line.match(/\.model\s+(\S+)\s+([A-Za-z0-9_]+)(.*)$/i);
     if (!m) throw new Error(`Cannot parse the model: ${line}`);
     const name = m[1].toLowerCase(), made = {type: m[2].toLowerCase(), params: {}}, text = o => JSON.stringify([o.type, Object.entries(o.params).sort()]);
-    for (const kv of m[3].matchAll(/([A-Za-z_]\w*)\s*=\s*([^\s,)]+)/g)) made.params[kv[1].toLowerCase()] = parseVal(kv[2], params);
+    const pair = /([A-Za-z_]\w*)\s*=\s*([^\s,()]+)/g, left = m[3].replace(pair, ' ').split(/[\s,()]+/).filter(Boolean);
+    if (left.length && cards.known(made.type)) throw new Error(`Cannot parse '${left[0]}' in the model: ${line}`);
+    made.params = cards.card(made.type, [...m[3].matchAll(pair)].map(kv => [kv[1].toLowerCase(), kv[2]]), v => parseVal(v, params));
     if (models[name] && text(models[name]) !== text(made)) throw new Error(`Unsupported: .model ${name} is given twice, differently`);
     models[name] = made;
   };
-  for (const line of joined) {
+  const named = [];                                        // [line, node] of each node that a card names, to look for once the parts are read
+  let ended = false;
+  for (const line of joined) located(line, () => {
+    if (ended) throw new Error(`Unsupported after .end: ${line}`);
     if (/^\.subckt\b/i.test(line)) {
       const toks = line.split(/\s+/);
       curSub = {name: toks[1].toLowerCase(), ports: toks.slice(2).filter(t => !t.includes('=')).map(normNode), body: []};
-      continue;
+      return;
     }
     if (/^\.ends\b/i.test(line)) {
       if (curSub) { subckts[curSub.name] = curSub; curSub = null; }
-      continue;
+      return;
     }
     if (curSub) {
       if (/^\.model\b/i.test(line)) addModel(line);
       else curSub.body.push(line);
-      continue;
+      return;
     }
     if (line.startsWith('.')) {
       const toks = line.split(/\s+/), cmd = toks[0].toLowerCase();
-      if (cmd === '.end') break;
+      if (cmd === '.end') { ended = true; return; }
+      if (cmd in TAKES) {
+        const n = toks.slice(1).filter(t => cmd !== '.tran' || t.toLowerCase() !== 'uic').length;
+        if (!TAKES[cmd].includes(n)) throw new Error(`Cannot parse ${cmd} with ${n} values: ${line}`);
+        if (cmd !== '.op' && analyses.some(a => a.kind === cmd.slice(1))) throw new Error(`Unsupported: a second ${cmd}: ${line}`);
+      }
       if (cmd === '.param') {
         for (const m of line.slice(6).matchAll(/([A-Za-z_]\w*)\s*=\s*([^\s]+)/g)) params[m[1].toLowerCase()] = parseVal(m[2], params);
       } else if (cmd === '.option' || cmd === '.options') {
-        for (const m of line.matchAll(/([A-Za-z_]\w*)\s*=\s*([^\s]+)/g)) options[m[1].toLowerCase()] = m[2].toLowerCase();
-        for (const k of ['temp', 'tnom']) if (k in options) temps[k] = parseVal(options[k], params);
+        for (const m of after(line, 1).matchAll(/([^\s=,]+)(?:\s*=\s*([^\s,]+))?/g)) {
+          const k = m[1].toLowerCase(), v = (m[2] ?? '').toLowerCase();
+          if (['temp', 'tnom', 'gmin'].includes(k)) temps[k] = parseVal(v, params);
+          else if (k === 'method' ? !['trap', 'gear'].includes(v.slice(0, 4)) : k !== 'step' && !cards.OPTIONS.includes(k)) throw new Error(`Unsupported option ${k}${v && '='}${v}: ${line}`);
+          options[k] = k === 'method' ? v.slice(0, 4) : v;
+        }
       } else if (cmd === '.ic' || cmd === '.nodeset') {
-        for (const m of line.matchAll(/v\s*\(\s*([^)]+)\s*\)\s*=\s*([^\s]+)/gi)) (cmd === '.ic' ? ic : nodeset)[normNode(m[1].trim())] = parseVal(m[2], params);
+        const pair = /v\s*\(\s*([^)]+?)\s*\)\s*=\s*([^\s,]+)/gi, left = after(line, 1).replace(pair, '').split(/[\s,]+/).filter(Boolean);
+        if (left.length) throw new Error(`Unsupported in ${cmd}: ${left.join(' ')}`);
+        for (const m of line.matchAll(pair)) { (cmd === '.ic' ? ic : nodeset)[inside(m[1])] = parseVal(m[2], params); named.push([line, inside(m[1])]); }
       } else if (cmd === '.temp') {
         if (toks.length !== 2) throw new Error(`Unsupported .temp with several temperatures: ${line}`);
-        temps.temp = parseVal(toks[1], params);
+        tempCard.temp = parseVal(toks[1], params);         // it beats .options temp, in either order
       } else if (cmd === '.global') toks.slice(1).forEach(n => everywhere.add(normNode(n)));
-      else if (['.lib', '.include', '.inc', '.if', '.func'].includes(cmd)) throw new Error(`Unsupported ${cmd}: ${line}`);
       else if (cmd === '.model') addModel(line);
       else if (cmd === '.optimize' || cmd === '.optimise') {
         const more = parseOptimize(line, tok => parseVal(tok, params), normNode);
@@ -309,29 +397,33 @@ export function parseDeck(text) {
       } else if (cmd === '.mc') mc = parseMc(line, tok => parseVal(tok, params), (card, text) => parseTargets(card, text, tok => parseVal(tok, params), normNode));
       else if (['.digital', '.a2d', '.d2a'].includes(cmd)) digitalLines.push(line);
       else if (cmd === '.op') analyses.push({kind: 'op', args: []});
-      else if (cmd === '.dc' && toks.length >= 5) {
+      else if (cmd === '.dc') {
         const a1 = [toks[1].toLowerCase(), parseVal(toks[2], params), parseVal(toks[3], params), parseVal(toks[4], params)];
         if (toks.length >= 9) a1.push(toks[5].toLowerCase(), parseVal(toks[6], params), parseVal(toks[7], params), parseVal(toks[8], params));
-        analyses.push({kind: 'dc', args: a1});
-      } else if (cmd === '.ac' && toks.length >= 5) analyses.push({kind: 'ac', args: [toks[1].toLowerCase(), Math.round(parseVal(toks[2], params)), parseVal(toks[3], params), parseVal(toks[4], params)]});
-      else if (cmd === '.tran' && toks.length >= 3) {
+        analyses.push({kind: 'dc', args: a1, line});
+      } else if (cmd === '.ac') analyses.push({kind: 'ac', args: [toks[1].toLowerCase(), Math.round(parseVal(toks[2], params)), parseVal(toks[3], params), parseVal(toks[4], params)]});
+      else if (cmd === '.tran') {
         const more = toks.slice(3).filter(t => t.toLowerCase() !== 'uic').map(t => parseVal(t, params));
         tran = {start: more[0] ?? 0, max: more[1] ?? 0, uic: more.length < toks.length - 3};
         analyses.push({kind: 'tran', args: [parseVal(toks[1], params), parseVal(toks[2], params)]});
-      } else if (cmd === '.noise' && toks.length >= 7) {
-        const mo = toks[1].match(/v\s*\(\s*([^)]+)\s*\)/i);
-        analyses.push({kind: 'noise', args: [normNode(mo ? mo[1] : toks[1]), toks[2].toLowerCase(), toks[3].toLowerCase(), Math.round(parseVal(toks[4], params)), parseVal(toks[5], params), parseVal(toks[6], params)]});
-      } else if (cmd === '.sens' && toks.length >= 2) {
-        const mo = toks[1].match(/v\s*\(\s*([^)]+)\s*\)/i);
-        analyses.push({kind: 'sens', args: [normNode(mo ? mo[1] : toks[1])]});
+      } else if (cmd === '.noise') {
+        analyses.push({kind: 'noise', line, args: [probed(toks[1]), toks[2].toLowerCase(), toks[3].toLowerCase(), Math.round(parseVal(toks[4], params)), parseVal(toks[5], params), parseVal(toks[6], params)]});
+      } else if (cmd === '.sens') analyses.push({kind: 'sens', args: [probed(toks[1])]});
+      else if (!OUTPUT.includes(cmd)) throw new Error(`Unsupported ${cmd}: ${line}`);
+      if (cmd === '.noise' || cmd === '.sens') named.push([line, probed(toks[1])]);
+      if (cmd === '.ac' || cmd === '.noise') {
+        const [how, points, from, to] = analyses.at(-1).args.slice(-4);
+        if (!['dec', 'oct', 'lin'].includes(how.slice(0, 3))) throw new Error(`Unsupported kind of sweep '${how}': ${line}`);
+        if (!(points >= 1 && from > 0 && from <= to)) throw new Error(`${cmd} needs a point or more, and frequencies above zero that rise: ${line}`);
       }
     } else topLines.push(line);
-  }
+  });
+  if (curSub) throw new Error(`Cannot parse .subckt ${curSub.name}: it needs an .ends`);
 
-  const parseLine = line => {
-    const lead = line[0].toUpperCase(), toks = split(line), name = toks[0].toLowerCase(), nodes = n => toks.slice(1, 1 + n).map(normNode);
-    if (toks.length < ({R: 4, C: 4, L: 4, K: 4, V: 3, I: 3, D: 3, J: 4, M: 5, Q: 4, E: 6, G: 6, F: 5, H: 5, B: 4, S: 6, W: 5}[lead] ?? 0)) throw new Error(`Cannot parse an incomplete element line: ${line}`);
+  const parseLine = given => located(given, () => {
+    const line = String(given), toks = split(line), lead = 'EGFH'.includes(line[0].toUpperCase()) && /^[vi]=/i.test(toks[3] ?? '') ? 'B' : line[0].toUpperCase(), name = toks[0].toLowerCase(), nodes = n => toks.slice(1, 1 + n).map(normNode);
     if ('RCL'.includes(lead)) return {kind: lead, name, nodes: nodes(2), val: parseVal(toks[3], params), extra: tail(lead, toks.slice(4), params, line)};
+    if (lead === 'K' && (toks.length > 4 || Math.abs(parseVal(toks[3], params)) > 1)) throw new Error(`Unsupported: K takes two inductors and a coupling of at most 1: ${line}`);
     if (lead === 'K') return {kind: 'K', name, nodes: [], ref: toks[1].toLowerCase(), ref2: toks[2].toLowerCase(), val: parseVal(toks[3], params)};
     if (lead === 'V' || lead === 'I') {
       const sp = parseSourceSpec(after(line, 3) || '0', params);
@@ -358,17 +450,18 @@ export function parseDeck(text) {
       if (!FLAGS.includes(state) || toks.length > at + 2) throw new Error(`Unsupported: a switch takes a model and ON or OFF: ${line}`);
       return {kind: 'S', name, nodes: nodes(at === 5 ? 4 : 2), model: toks[at].toLowerCase(), ref: at === 4 ? toks[3].toLowerCase() : '', extra: {on: state === 'on' ? 1 : 0}};
     }
+    if (toks.length > ({E: 6, G: 6, F: 5, H: 5}[lead] ?? Infinity)) throw new Error(`Unsupported setting '${toks.at(-1)}': ${line}`);
     if (lead === 'E' || lead === 'G') return {kind: lead, name, nodes: [normNode(toks[1]), normNode(toks[2]), normNode(toks[3]), normNode(toks[4])], val: parseVal(toks[5], params)};
     if (lead === 'F' || lead === 'H') return {kind: lead, name, nodes: [normNode(toks[1]), normNode(toks[2])], ref: toks[3].toLowerCase(), val: parseVal(toks[4], params)};
     throw new Error(`Unsupported element: ${line}`);
-  };
+  });
 
   // topElements keeps the lines as they stand, X blocks and all, for viewer/schematic.mjs.
-  const topElements = [], elements = [];
+  const topElements = [], elements = [], kinds = new Map();
   for (const line of topLines) {
     const block = line[0].toUpperCase() === 'X';
-    let made;
-    try { made = expandSubckts([line], subckts, models, everywhere).map(parseLine); } catch (e) { if (!block) parseLine(line); throw e; }       // an error quotes the line as it stands
+    const made = expandSubckts([line], subckts, models, everywhere).map(parseLine);
+    located(line, () => { for (const el of made) { if (kinds.has(el.name)) throw new Error(`Unsupported: a second part is named ${el.name}`); kinds.set(el.name, el.kind); } });
     elements.push(...made);
     if (block) {
       const toks = line.split(/\s+/), pos = toks.slice(1).filter(t => !t.includes('='));
@@ -380,13 +473,30 @@ export function parseDeck(text) {
     if (name in models) cards.check(name, models[name]);
     else if (!name.endsWith('_default')) throw new Error(`Unknown .model '${name}'`);
   }
+  for (const el of elements) if (el.kind === 'K') for (const ref of [el.ref, el.ref2]) if (kinds.get(ref) !== 'L') throw new Error(`Unknown inductor ${ref}, which ${el.name} couples`);
+  const nodes = new Set(['0', ...elements.flatMap(e => e.nodes)]);
+  for (const [line, node] of named) located(line, () => {
+    if (!nodes.has(node)) throw new Error(`Unknown node ${node}: it is not in the circuit`);
+    if (node === '0' && /^\.(sens|noise)\b/i.test(line)) throw new Error('Unsupported output v(0): ground has no noise and depends on nothing');
+  });
+  for (const {kind, args, line} of analyses) {
+    if (kind === 'dc' || kind === 'noise') located(line, () => {
+      const dc = kind === 'dc', swept = dc ? [[args[0], args[3]], ...(args.length > 4 ? [[args[4], args[7]]] : [])] : [[args[1], 1]];
+      for (const [src, step] of swept) {
+        if (!(dc ? ['V', 'I', 'R'] : ['V', 'I']).includes(kinds.get(src)) && !(dc && src === 'temp')) throw new Error(`Unknown source ${src} in .${kind}: it is not in the circuit`);
+        if (step === 0) throw new Error('Cannot parse .dc: its step is zero');
+      }
+    });
+    if (kind === 'tran') for (const el of elements) if (el.wave) el.wave = complete(el.wave, ...args);
+  }
   const digital = digitalLines.length ? parseDigital(digitalLines, verilog, params) : null;
   // A driver is a source behind its output resistance.
   for (const {node, source, series, x, rout} of digital?.d2a ?? []) elements.push({kind: 'V', name: source, nodes: [`${node}#drive`, '0'], val: x, dc: x, acMag: 0, acPhase: 0, wave: null}, {kind: 'R', name: series, nodes: [`${node}#drive`, node], val: rout});
   if (digital && (optimize || mc)) throw new Error('.optimize and .mc do not run with .digital');
   if (!analyses.length) analyses.push({kind: 'op', args: []});
+  Object.assign(temps, tempCard);
   const [temp, tnom] = ['temp', 'tnom'].map(k => (k in temps ? temps[k] + cards.ZERO_C : TEMP_K));
-  return {title, nodeset, temp, tnom, tran, elements, topElements, subckts, models, analyses, params, ic, options, optimize, mc, digital};
+  return {title, nodeset, temp, tnom, gmin: temps.gmin ?? GMIN_DEFAULT, tran, elements, topElements, subckts, models, analyses, params, ic, options, optimize, mc, digital};
 }
 
 function pnjlim(vnew, vold, vt, vcrit) {
@@ -468,6 +578,7 @@ export function computeFFT(time, values) {
 
 // ngspice's .ac/.noise grid: DEC is respaced to land on fstop, OCT steps by exactly 2^(1/pts), LIN is even.
 function freqGrid(kind, pts, fstart, fstop) {
+  if (fstart === fstop || (kind.startsWith('lin') && pts < 2)) return Float64Array.of(fstart);
   const ratio = fstop / fstart;
   if (kind.startsWith('dec')) {
     const n = Math.max(1, Math.floor(pts * Math.log10(ratio) + 1e-9));
@@ -477,8 +588,7 @@ function freqGrid(kind, pts, fstart, fstop) {
     const n = Math.max(1, Math.floor(pts * Math.log2(ratio) + 1e-9));
     return Float64Array.from({length: n + 1}, (_, i) => fstart * 2 ** (i / pts));
   }
-  const n = Math.max(2, pts);
-  return Float64Array.from({length: n}, (_, i) => fstart + (i / (n - 1)) * (fstop - fstart));
+  return Float64Array.from({length: pts}, (_, i) => fstart + (i / (pts - 1)) * (fstop - fstart));
 }
 
 // The series resistances of each device as resistors to internal nodes, which are named name#terminal.
@@ -511,7 +621,7 @@ function afloat(elements) {
 }
 
 // Run a deck. A .optimize line sizes its parts first; {sized: true} says that has been done already.
-export function simulate(deckOrText, gmin = GMIN_DEFAULT, {sized = false} = {}) {
+export function simulate(deckOrText, gmin = undefined, {sized = false} = {}) {
   let deck = typeof deckOrText === 'string' ? parseDeck(deckOrText) : deckOrText, found = null;
   if (deck.optimize && !sized) ({deck, result: found} = optimize(deck));
   const results = circuit(deck, gmin).analyse();
@@ -521,7 +631,7 @@ export function simulate(deckOrText, gmin = GMIN_DEFAULT, {sized = false} = {}) 
 
 // One deck's equations. Element values may be changed between calls if reset() follows.
 // With only (a string of element letters), evalFJ and buildAcReactive stamp just those; the unknowns stay the same.
-export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
+export function circuit(deck, gmin = deck.gmin ?? GMIN_DEFAULT, {only = null} = {}) {
   deck = withTerminalResistors(deck);
   const stamped = only ? deck.elements.filter(e => only.includes(e.kind)) : deck.elements;
   const allNodes = [...new Set(deck.elements.flatMap(el => el.nodes))].filter(n => n !== '0');
@@ -533,7 +643,8 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
   const elemByName = Object.fromEntries(deck.elements.map(e => [e.name, e]));
   const couplings = deck.elements.filter(e => e.kind === 'K');
   const dim = nNodes + branchElems.length;
-  const {temp = TEMP_K, tnom = TEMP_K, nodeset = {}, tran: tranSet = {}} = deck, leaky = afloat(deck.elements).map(n => nodeIdx[n]);
+  let {temp = TEMP_K} = deck;                              // only a sweep of it changes it
+  const {tnom = TEMP_K, nodeset = {}, tran: tranSet = {}} = deck, leaky = afloat(deck.elements).map(n => nodeIdx[n]);
   const linear = !deck.elements.some(e => 'DQJMB'.includes(e.kind)), switches = deck.elements.filter(e => e.kind === 'S');
   let closed = {}, shunt = 0;                             // the switches' states, and a conductance from every node to ground while solveNR feels its way
   const restSwitches = () => { closed = Object.fromEntries(switches.map(e => [e.name, e.extra.on > 0])); };
@@ -652,20 +763,36 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
   };
 
   // Current g * (v(c1) - v(c2)) flowing from n1 to n2.
+  let flows = null;                                       // a list to note each stamp in, five numbers each, for singular()
   const stampGm = (J, i1, i2, j1, j2, g) => {
+    flows?.push(i1, i2, j1, j2, g);
     if (i1 >= 0) { if (j1 >= 0) J.add(i1, j1, g); if (j2 >= 0) J.add(i1, j2, -g); }
     if (i2 >= 0) { if (j1 >= 0) J.add(i2, j1, -g); if (j2 >= 0) J.add(i2, j2, g); }
   };
 
+  // Notes a current from i1 to i2 with a slope g[k] by each unknown to[k]. Slopes by voltages that add up to about nothing are noted as slopes by the
+  // voltages between those nodes: a sum would forget the GMIN that may be all that holds them.
+  const noteSlopes = (i1, i2, to, g) => {
+    const last = to[to.length - 1], between = to.length > 1 && to.every(j => j < nNodes);
+    to.forEach((j, k) => flows.push(i1, i2, j, between ? last : -1, g[k]));
+    if (between) flows.push(i1, i2, last, -1, g.reduce((a, b) => a + b, 0));
+  };
+
   function evalFJ(x, t = null, dcOverrides = null, tranCtx = null, held = null) {
     const f = new Float64Array(dim), J = jac.clear(), state = {}, timed = t !== null || !!tranCtx; // only .tran reads the charges
-    for (const i of leaky) { f[i] += gmin * x[i]; J.add(i, i, gmin); }
+    for (const i of leaky) { f[i] += gmin * x[i]; stampGm(J, i, -1, i, -1, gmin); }
     if (shunt) for (let i = 0; i < nNodes; i++) { f[i] += shunt * x[i]; J.add(i, i, shunt); }
-    for (const [n, v] of Object.entries(held ?? {})) if (n in nodeIdx) { const i = nodeIdx[n]; f[i] += 1e6 * (x[i] - v); J.add(i, i, 1e6); }
+    for (const [n, v] of Object.entries(held ?? {})) if (n in nodeIdx) { const i = nodeIdx[n]; f[i] += 1e6 * (x[i] - v); stampGm(J, i, -1, i, -1, 1e6); }
     const stampG = (i1, i2, g) => {
+      flows?.push(i1, i2, i1, i2, g);
       if (i1 >= 0) J.add(i1, i1, g);
       if (i2 >= 0) J.add(i2, i2, g);
       if (i1 >= 0 && i2 >= 0) { J.add(i1, i2, -g); J.add(i2, i1, -g); }
+    };
+    const stampBranch = (i1, i2, bi) => {                 // its current, and the voltage across it in its own row
+      flows?.push(i1, i2, bi, -1, 1, bi, -1, i1, i2, 1);
+      if (i1 >= 0) { J.add(i1, bi, 1); J.add(bi, i1, 1); }
+      if (i2 >= 0) { J.add(i2, bi, -1); J.add(bi, i2, -1); }
     };
     const addI = (i1, i2, cur) => {
       if (i1 >= 0) f[i1] += cur;
@@ -704,7 +831,7 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
     for (let e = 0; e < stamped.length; e++) {
       const el = stamped[e], k = el.kind, p = stampedAt[e], i1 = p[0], i2 = p[1];
       if (k === 'R') {
-        const g = 1 / Math.max(1e-15, valueOf(el));
+        const g = 1 / ohms(valueOf(el));
         addI(i1, i2, g * (vNode(x, i1) - vNode(x, i2)));
         stampG(i1, i2, g);
       } else if (k === 'I') {
@@ -714,35 +841,26 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
         const bi = branchIdx[el.name];
         const vv = dcOverrides && el.name in dcOverrides ? dcOverrides[el.name] : t !== null && el.wave ? evalWave(el.wave, t) : el.dc;
         const ib = x[bi];
-        if (i1 >= 0) { f[i1] += ib; J.add(i1, bi, 1); J.add(bi, i1, 1); }
-        if (i2 >= 0) { f[i2] -= ib; J.add(i2, bi, -1); J.add(bi, i2, -1); }
+        addI(i1, i2, ib); stampBranch(i1, i2, bi);
         f[bi] += vNode(x, i1) - vNode(x, i2) - vv;
       } else if (k === 'E') {
         const bi = branchIdx[el.name];
         const ic1 = p[2], ic2 = p[3], ib = x[bi];
-        if (i1 >= 0) { f[i1] += ib; J.add(i1, bi, 1); J.add(bi, i1, 1); }
-        if (i2 >= 0) { f[i2] -= ib; J.add(i2, bi, -1); J.add(bi, i2, -1); }
-        if (ic1 >= 0) J.add(bi, ic1, -el.val);
-        if (ic2 >= 0) J.add(bi, ic2, el.val);
+        addI(i1, i2, ib); stampBranch(i1, i2, bi);
+        stampGm(J, bi, -1, ic1, ic2, -el.val);
         f[bi] += (vNode(x, i1) - vNode(x, i2)) - el.val * (vNode(x, p[2]) - vNode(x, p[3]));
       } else if (k === 'G') {
         const gm = el.val;
         addI(i1, i2, gm * (vNode(x, p[2]) - vNode(x, p[3])));
-        const ic1 = p[2], ic2 = p[3];
-        if (i1 >= 0 && ic1 >= 0) J.add(i1, ic1, gm);
-        if (i1 >= 0 && ic2 >= 0) J.add(i1, ic2, -gm);
-        if (i2 >= 0 && ic1 >= 0) J.add(i2, ic1, -gm);
-        if (i2 >= 0 && ic2 >= 0) J.add(i2, ic2, gm);
+        stampGm(J, i1, i2, p[2], p[3], gm);
       } else if (k === 'F') {
         const bs = branchIdx[el.ref], gain = el.val;
         addI(i1, i2, gain * x[bs]);
-        if (i1 >= 0) J.add(i1, bs, gain);
-        if (i2 >= 0) J.add(i2, bs, -gain);
+        stampGm(J, i1, i2, bs, -1, gain);
       } else if (k === 'H') {
         const bi = branchIdx[el.name], bs = branchIdx[el.ref], ib = x[bi];
-        if (i1 >= 0) { f[i1] += ib; J.add(i1, bi, 1); J.add(bi, i1, 1); }
-        if (i2 >= 0) { f[i2] -= ib; J.add(i2, bi, -1); J.add(bi, i2, -1); }
-        J.add(bi, bs, -el.val);
+        addI(i1, i2, ib); stampBranch(i1, i2, bi);
+        stampGm(J, bi, -1, bs, -1, -el.val);
         f[bi] += (vNode(x, i1) - vNode(x, i2)) - el.val * x[bs];
       } else if (k === 'C') {
         stampLinCap(el.name, i1, i2, valueOf(el));
@@ -750,11 +868,10 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
         const bi = branchIdx[el.name];
         const il = x[bi], dv = vNode(x, i1) - vNode(x, i2), phiNow = indFlux[el.name];
         state[`phi:${el.name}`] = phiNow; state[`v:${el.name}`] = dv;
-        if (i1 >= 0) { f[i1] += il; J.add(i1, bi, 1); J.add(bi, i1, 1); }
-        if (i2 >= 0) { f[i2] -= il; J.add(i2, bi, -1); J.add(bi, i2, -1); }
+        addI(i1, i2, il); stampBranch(i1, i2, bi);
         if (tranCtx) {
           f[bi] += dv - (tranCtx.ag0 * phiNow + tranCtx.hist[`phi:${el.name}`]);
-          J.add(bi, bi, -(tranCtx.ag0 * valueOf(el)));
+          stampGm(J, bi, -1, bi, -1, -(tranCtx.ag0 * valueOf(el)));
         } else f[bi] += dv;
       } else if (k === 'D') {
         const [id, gd, q, c] = diodeAt(el, x);
@@ -764,14 +881,14 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
         const g = switchG(el);
         addI(i1, i2, g * (vNode(x, i1) - vNode(x, i2))); stampG(i1, i2, g);
       } else if (k === 'B') {
-        const [val, slopes] = exprAt(el, x, t), ends = [[i1, 1], [i2, -1]];
+        const [val, slopes] = exprAt(el, x, t), ends = [[i1, 1], [i2, -1]], note = (r1, r2, sign) => flows && noteSlopes(r1, r2, [...slopes].map(([col]) => col), [...slopes].map(([, g]) => sign * g));
         let rows = ends;
-        if (el.ref === 'i') addI(i1, i2, val);
+        if (el.ref === 'i') { addI(i1, i2, val); note(i1, i2, 1); }
         else {
           const bi = branchIdx[el.name];
           addI(i1, i2, x[bi]);
           f[bi] += vNode(x, i1) - vNode(x, i2) - val;
-          for (const [i, sign] of ends) if (i >= 0) { J.add(i, bi, sign); J.add(bi, i, sign); }
+          stampBranch(i1, i2, bi); note(bi, -1, -1);
           rows = [[bi, -1]];
         }
         for (const [row, sign] of rows) if (row >= 0) for (const [col, g] of slopes) J.add(row, col, sign * g);
@@ -784,7 +901,8 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
           addI(nb, n, pol * ij); stampG(nb, n, gj);
           if (timed && (a[2] > 0 || a[5] > 0)) { const [q, c] = bulkCharge(v, a); stampCharge(`${el.name}:${tag}`, nb, n, pol * q, [[nb, n, c]]); }
         }
-        for (let i = 0; i < 4; i++) stampGm(J, nd, ns, gdsb[i], -1, g[i]);
+        for (let i = 0; i < 4; i++) for (const [n, sign] of [[nd, 1], [ns, -1]]) if (n >= 0 && gdsb[i] >= 0) J.add(n, gdsb[i], sign * g[i]);
+        if (flows) noteSlopes(nd, ns, gdsb, g);
         if (ekv && charge) {
           const qc = SEL.ekv_charge(...mosBias(el, x, pol), ...charge); // four charges, then dQ_i / dV_j by rows
           for (let i = 0; i < 4; i++) stampCharge(`${el.name}:q${'gdsb'[i]}`, gdsb[i], -1, pol * qc[i], gdsb.map((n, j) => [n, -1, qc[4 + 4 * i + j]]));
@@ -804,6 +922,7 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
         const ids = pol * SEL.jfet_ids(vgs, vds, vto, beta, lam, 0);
         const gm = SEL.jfet_gm(vgs, vds, vto, beta, lam, 0), gds = SEL.jfet_gds(vgs, vds, vto, beta, lam, 0);
         addI(nd, ns, ids);
+        flows?.push(nd, ns, ng, ns, gm, nd, ns, nd, ns, gds);
         if (nd >= 0) { J.add(nd, nd, gds); if (ng >= 0) J.add(nd, ng, gm); if (ns >= 0) J.add(nd, ns, -(gm + gds)); }
         if (ns >= 0) { J.add(ns, ns, gm + gds); if (nd >= 0) J.add(ns, nd, -gds); if (ng >= 0) J.add(ns, ng, -gm); }
         jfetGate(el).forEach(([n1, n2, Is, ut, cj0, pb], g) => {
@@ -826,8 +945,8 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
         const l1 = elemByName[kel.ref], l2 = elemByName[kel.ref2];
         const mv = kel.val * Math.sqrt(Math.max(0, valueOf(l1) * valueOf(l2)));
         const b1 = branchIdx[l1.name], b2 = branchIdx[l2.name];
-        J.add(b1, b2, -(tranCtx.ag0 * mv));
-        J.add(b2, b1, -(tranCtx.ag0 * mv));
+        stampGm(J, b1, -1, b2, -1, -(tranCtx.ag0 * mv));
+        stampGm(J, b2, -1, b1, -1, -(tranCtx.ag0 * mv));
       }
     }
     return {f, J, state};
@@ -865,12 +984,19 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
     }
     for (let k = 0; k <= 2 * switches.length; k++) {
       const out = solveHeld(xInit, t, dcOverrides, tranCtx, held, maxIter);
-      if (tranCtx || !switches.length) return out;
+      if (tranCtx) return out;
       const wants = Object.fromEntries(switches.map(el => [el.name, switchAt(el, out.x)[0]]));
-      if (switches.every(el => wants[el.name] === closed[el.name])) return out;
+      if (switches.every(el => wants[el.name] === closed[el.name])) { refuseSingular(out.x, t, null, held); return out; }
       closed = wants; xInit = out.x;
     }
     throw new Error('KCL failed to converge: the switches find no state to rest in');
+  }
+
+  // Rounding makes up a solution to singular equations.
+  function refuseSingular(x, t = null, tranCtx = null, held = null) {
+    const noted = flows = [];
+    try { lu.factor(evalFJ(x, t, null, tranCtx, held).J.v); } finally { flows = null; }
+    if (singular(x, nNodes, noted, lu)) throw new Error(SINGULAR);
   }
 
   function solveHeld(xInit, t, dcOverrides, tranCtx, held, maxIter) {
@@ -913,6 +1039,7 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
         } finally { shunt = 0; }
       }
     }
+    if (!found.ok && linear) refuseSingular(new Float64Array(dim).fill(1), t, tranCtx, held);       // its Jacobian is the same everywhere
     if (!found.ok) throw new Error(`KCL failed to converge: ${why || `max residual = ${found.kclErr.toExponential(2)} A`}`);
     return found;
   }
@@ -935,7 +1062,7 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
     const n = Math.max(1, Math.ceil(tstop / tstep - 1e-9)), dt = tstop / n, tiny = 1e-9 * dt, hMin = 1e-6 * dt;
     const fixed = deck.options.step === 'fixed', gear = deck.options.method === 'gear';
     // A circuit without charges has no truncation error to say how fast its sources are.
-    const hMax = Math.min(fixed ? dt : Math.max(dt, tstop / 50), tranSet.max || Infinity, ...deck.elements.filter(e => e.wave?.kind === 'sin' && e.wave.args[2] > 0).map(e => 1 / (32 * e.wave.args[2])));
+    const hMax = Math.min(fixed ? dt : Math.max(dt, tstop / 50), tranSet.max || Infinity, ...deck.elements.filter(e => e.wave && fastest(e.wave) > 0).map(e => 1 / (32 * fastest(e.wave))));
     const labels = [...[...nodes, ...internal].map(k => `v(${k})`), ...branchElems.map(e => `i(${e.name})`)];
     const time = Float64Array.from({length: n + 1}, (_, k) => k * dt), out = labels.map(() => new Float64Array(n + 1));
     bridge?.start();
@@ -1015,6 +1142,7 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
           } else h = Math.max(hMin, hNow * Math.max(0.1, 0.8 / Math.cbrt(errQ)));
           continue;
         }
+        if (tranSet.uic && !steps) refuseSingular(xNew, tNew, ctx);       // no operating point has been looked at
         // Too curved to interpolate: step onto the output instead. Shrinking further would not help,
         // since a current that rings under the trapezoidal rule rings at any step.
         if (errX > 1 && !land && next <= n && next * dt < tNew - tiny) { rejected++; land = true; continue; }
@@ -1086,7 +1214,7 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
     const devInfo = {};
     for (const el of deck.elements) {
       if (el.kind === 'R') {
-        const dv = vNode(x, at(el)[0]) - vNode(x, at(el)[1]), cur = dv / Math.max(1e-15, valueOf(el));
+        const dv = vNode(x, at(el)[0]) - vNode(x, at(el)[1]), cur = dv / ohms(valueOf(el));
         devInfo[el.name] = {kind: 'R', v: dv, i: cur, p: dv * cur};
       } else if (el.kind === 'D') {
         const vd = vNode(x, at(el)[0]) - vNode(x, at(el)[1]), [id, gd] = diodeAt(el, x);
@@ -1199,8 +1327,11 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
     return {kind: 'sens', outNode, vOut: xOp[outI], items};
   }
 
-  function computeNoise(xOp, Jdc, outNode, vinName, sk, pts, fstart, fstop) {
+  function computeNoise(xOp, Jdc, outNode, vinName, sk, pts, fstart, fstop, asked = true) {
     if (!(outNode in nodeIdx)) return null;
+    const below = deck.elements.find(el => el.kind === 'R' && ohms(valueOf(el)) < 0);          // ngspice takes its noise off that of the others
+    if (below && !asked) return null;
+    if (below) throw new Error(`Unsupported .noise with the negative resistor ${below.name}: there is no noise model for one`);
     const {Cac} = buildAcReactive(xOp);
     const freq = freqGrid(sk, pts, fstart, fstop), nTot = freq.length;
     const outI = nodeIdx[outNode], eR = new Float64Array(dim), eI = new Float64Array(dim);
@@ -1209,7 +1340,7 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
     const sources = [];
     for (const el of deck.elements) {
       const i1 = at(el)?.[0] ?? -1, i2 = at(el)?.[1] ?? -1;
-      if (el.kind === 'R') sources.push([i1, i2, (4 * BOLTZMANN_K * tempOf(el)) / Math.max(1e-15, valueOf(el)), 0, 1]);
+      if (el.kind === 'R') sources.push([i1, i2, (4 * BOLTZMANN_K * tempOf(el)) / ohms(valueOf(el)), 0, 1]);
       else if (el.kind === 'D') {
         const id = Math.abs(diodeAt(el, xOp)[0] - gmin * (vNode(xOp, at(el)[0]) - vNode(xOp, at(el)[1])));
         sources.push([i1, i2, 2 * Q_ELEM * id, ...flicker(el, id)]);
@@ -1228,7 +1359,9 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
     }
     const onoise = new Float64Array(nTot), inoise = new Float64Array(nTot);
     const bvR = new Float64Array(dim), bvI = new Float64Array(dim);
-    if (vinName && vinName in branchIdx) bvR[branchIdx[vinName]] = 1;
+    const vin = deck.elements.find(el => el.name === vinName);          // none, if the workbench asks for a deck of I sources alone
+    if (vinName in branchIdx) bvR[branchIdx[vinName]] = 1;
+    else if (vin) at(vin).slice(0, 2).forEach((n, i) => { if (n >= 0) bvR[n] += i ? 1 : -1; });       // then the input noise is a current
     for (let k = 0; k < nTot; k++) {
       const w = 2 * Math.PI * freq[k];
       lu.factor(Jdc, Cac.map(c => w * c));
@@ -1240,26 +1373,62 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
         sv += (zr * zr + zi * zi) * (white + a / freq[k] ** b);
       }
       onoise[k] = Math.sqrt(Math.max(0, sv));
-      if (vinName && vinName in branchIdx) {
-        const [gr, gi] = lu.solve(bvR, bvI);
-        inoise[k] = onoise[k] / Math.max(1e-30, Math.hypot(gr[outI], gi[outI]));
-      }
+      if (!vin) continue;
+      const [gr, gi] = lu.solve(bvR, bvI);
+      inoise[k] = onoise[k] / Math.max(1e-30, Math.hypot(gr[outI], gi[outI]));
     }
     let integ = 0;
     for (let k = 0; k < nTot - 1; k++) integ += 0.5 * (onoise[k] ** 2 + onoise[k + 1] ** 2) * (freq[k + 1] - freq[k]);
-    return {kind: 'noise', outNode, freq, onoise, inoise, integratedRmsV: Math.sqrt(Math.max(0, integ))};
+    return {kind: 'noise', outNode, freq, onoise, inoise: vin ? inoise : null, integratedRmsV: Math.sqrt(Math.max(0, integ))};
+  }
+
+  // Sweep a source, a resistor or the temperature, and with eight arguments another one around it.
+  function runDc(src, start, stop, step, src2, start2, stop2, step2) {
+    const points = (a, b, by) => Float64Array.from({length: Math.floor(Math.abs(b - a) / Math.abs(by) + 1e-9) + 1}, (_, i) => a + i * (b >= a ? Math.abs(by) : -Math.abs(by)));
+    const keys = [...nodes.map(n => [`v(${n})`, nodeIdx[n]]), ...branchElems.map(e => [`i(${e.name})`, branchIdx[e.name]])];
+    const own = {temp: temp - cards.ZERO_C}, sweep = points(start, stop, step), sources = {};
+    let worst = 0;
+    for (const name of [src, src2]) if (elemByName[name]?.kind === 'R') own[name] = elemByName[name].val;
+    const put = (name, v) => {
+      if (!(name in own)) { sources[name] = v; return; }
+      if (name === 'temp') temp = v + cards.ZERO_C; else elemByName[name].val = v;
+      reset();
+    };
+    const curve = () => {
+      const traces = Object.fromEntries(keys.map(([k]) => [k, new Float64Array(sweep.length)]));
+      let x = null;
+      for (let i = 0; i < sweep.length; i++) {
+        put(src, sweep[i]);
+        const r = solveNR(x, null, sources);
+        x = r.x; worst = Math.max(worst, r.kclErr);
+        for (const [k, at] of keys) traces[k][i] = x[at];
+      }
+      return traces;
+    };
+    try {
+      if (src2 === undefined) return {kind: 'dc', src, sweep, traces: curve(), worstKcl: worst};
+      const sweep2 = points(start2, stop2, step2), curves = [];
+      for (const v2 of sweep2) { put(src2, v2); curves.push({v2, traces: curve()}); }
+      return {kind: 'dc2', src, src2, sweep, sweep2, curves, traces: curves.at(-1).traces, worstKcl: worst};
+    } finally {
+      for (const [name, v] of Object.entries(own)) put(name, v);
+    }
   }
 
   function analyse() {
     const results = {};
-    const opBase = solveNR();
+    let opBase;
+    try { opBase = solveNR(); } catch (e) {               // .tran uic asks for no operating point: without one, show where it starts
+      if (e.message !== SINGULAR || deck.analyses.some(a => a.kind !== 'tran') || !tranSet.uic) throw e;
+      opBase = startUic();
+    }
     const JdcBase = evalFJ(opBase.x).J.values();
     const defaultOutNode = nodes.includes('out') ? 'out' : nodes[nodes.length - 1] || '';
     const defaultVin = branchElems[0]?.name || '';
     results.op = {kind: 'op', values: packPoint(opBase.x), devices: inspectDevices(opBase.x), worstKcl: opBase.kclErr, iterations: opBase.it};
     if (defaultOutNode) {
       // Only the workbench's noise and sensitivity tab reads these, so they are worked out when it does.
-      const auto = memo(k => k === 'sens' ? computeSens(opBase.x, JdcBase, defaultOutNode) : computeNoise(opBase.x, JdcBase, defaultOutNode, defaultVin, 'dec', 20, 10, 1e6));
+      const auto = memo(k => k === 'sens' ? computeSens(opBase.x, JdcBase, defaultOutNode) : computeNoise(opBase.x, JdcBase, defaultOutNode, defaultVin, 'dec', 20, 10, 1e6, false));
       Object.defineProperties(results, {autoSens: {get: () => auto('sens')}, autoNoise: {get: () => auto('noise')}});
     }
 
@@ -1267,46 +1436,7 @@ export function circuit(deck, gmin = GMIN_DEFAULT, {only = null} = {}) {
       if (kind === 'op') {
         // already populated in results.op
       } else if (kind === 'dc') {
-        const [src, start, stop, step] = args;
-        const nSteps = Math.floor(Math.abs(stop - start) / Math.abs(step) + 1e-9) + 1;
-        const sStep = stop >= start ? Math.abs(step) : -Math.abs(step);
-        const sweep = new Float64Array(nSteps);
-        for (let i = 0; i < nSteps; i++) sweep[i] = start + i * sStep;
-
-        if (args.length >= 8) {
-          const [, , , , src2, start2, stop2, step2] = args;
-          const n2 = Math.floor(Math.abs(stop2 - start2) / Math.abs(step2) + 1e-9) + 1;
-          const s2 = stop2 >= start2 ? Math.abs(step2) : -Math.abs(step2);
-          const sweep2 = new Float64Array(n2), curves = [];
-          let worst = 0;
-          for (let j = 0; j < n2; j++) {
-            const v2 = start2 + j * s2; sweep2[j] = v2;
-            const tr = {};
-            for (const n of nodes) tr[`v(${n})`] = new Float64Array(nSteps);
-            for (const el of branchElems) tr[`i(${el.name})`] = new Float64Array(nSteps);
-            let xPrev = null;
-            for (let i = 0; i < nSteps; i++) {
-              const r = solveNR(xPrev, null, {[src]: sweep[i], [src2]: v2});
-              xPrev = r.x; worst = Math.max(worst, r.kclErr);
-              for (const n of nodes) tr[`v(${n})`][i] = xPrev[nodeIdx[n]];
-              for (const el of branchElems) tr[`i(${el.name})`][i] = xPrev[branchIdx[el.name]];
-            }
-            curves.push({v2, traces: tr});
-          }
-          results.dc = {kind: 'dc2', src, src2, sweep, sweep2, curves, traces: curves[curves.length - 1].traces, worstKcl: worst, op: results.op.values};
-        } else {
-          const traces = {};
-          for (const n of nodes) traces[`v(${n})`] = new Float64Array(nSteps);
-          for (const el of branchElems) traces[`i(${el.name})`] = new Float64Array(nSteps);
-          let xPrev = null, worst = 0;
-          for (let i = 0; i < nSteps; i++) {
-            const r = solveNR(xPrev, null, {[src]: sweep[i]});
-            xPrev = r.x; worst = Math.max(worst, r.kclErr);
-            for (const n of nodes) traces[`v(${n})`][i] = xPrev[nodeIdx[n]];
-            for (const el of branchElems) traces[`i(${el.name})`][i] = xPrev[branchIdx[el.name]];
-          }
-          results.dc = {kind: 'dc', src, sweep, traces, worstKcl: worst, op: results.op.values};
-        }
+        results.dc = {...runDc(...args), op: results.op.values};
       } else if (kind === 'ac') {
         const [sk, pts, fstart, fstop] = args;
         const freq = freqGrid(sk, pts, fstart, fstop), nTot = freq.length;

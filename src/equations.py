@@ -6,15 +6,24 @@ node and the rows of nothing are index `dim`, one past the unknowns, and are dro
 """
 from __future__ import annotations
 
+import decimal
 import functools
 import math
+import warnings
 from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
 import numpy as np
+import scipy.linalg
+
+import models as cards
 
 NO_BREAKDOWN = (100.0, 0.0, 0.0)  # bv, ibv, hasBv for diode_i_z
+# An entry of the matrix this many roundings of its terms in size, or less, is worked out again from those terms.
+DOUBTFUL = 8e3
+LOST = 64.0                  # and one this many roundings of those in size, or less, may be nothing but rounding
+ROUNDINGS = 4.0              # a circuit is singular if errors of this many roundings in its values could make it so
 # What each law of sel/devices.sel returns, as (output, [(output, k), ...]): a current or charge, and its
 # slopes by the k-th control voltage. First the currents, then the charges.
 LAWS: dict[str, tuple[list, list]] = {
@@ -139,7 +148,7 @@ class Equations:
             flow(a, b, bi, n, 1.0)
             flow(bi, n, a, b, 1.0)
         if k == "R":
-            flow(a, b, a, b, 1.0 / max(1e-15, ckt._value(el)))
+            flow(a, b, a, b, 1.0 / cards.ohms(ckt._value(el)))
         elif k == "S":
             self.switches.append((len(self.flows), el))
             flow(a, b, a, b, 0.0)
@@ -472,6 +481,171 @@ class Equations:
                 f[row] += sign * val
                 for col, g in slopes.items():
                     J[row, col] += sign * g
+
+    # ---- whether the equations have one solution ----
+
+    def stamps(self, x: np.ndarray, t: float | None = None, tran: dict[str, Any] | None = None, held: dict[str, float] | None = None) -> tuple[np.ndarray, ...]:
+        """The Jacobian at x taken apart: r1, r2, c1, c2, g of every flow g * (x[c1] - x[c2]) from row r1 to row r2.
+
+        A sum of conductances forgets a small one beside a large one, and the terms that cancelled in it. These have it all.
+        """
+        n, ckt, ag0 = self.dim, self.ckt, tran["ag0"] if tran else 0.0
+        self._switch()
+        xp = np.append(x, 0.0)
+        out = [(r1, r2, c1, c2, g) for (r1, r2, c1, c2, _), g in zip(self.flows, self.g)]
+        vals = self._charges(xp, self._laws(xp), tran["state"])[0] if tran else self._laws(xp)
+
+        def law(ends: tuple[int, int], slopes: list[tuple[int, int, float]]) -> None:
+            """Slopes by voltages to ground that add up to about nothing are slopes by the voltages between those nodes."""
+            c0 = slopes[-1][0]
+            if len(slopes) > 1 and all(c2 == n and (c1 < ckt.n_nodes or c1 == n) for c1, c2, _ in slopes):
+                slopes = [*((c1, c0, g) for c1, _, g in slopes[:-1]), (c0, n, math.fsum(g for *_, g in slopes))]
+            out.extend((*ends, c1, c2, g) for c1, c2, g in slopes)
+
+        base = 0
+        for (name, stores), uses in self.uses.items():
+            currents, charges = LAWS[name]
+            width = ckt.fns.width(name)
+            for i, u in enumerate(uses):
+                at = base + i * width
+                for (_, by), ends in zip(currents, u.ends):
+                    law(ends, [(*u.volts[k], vals[at + o]) for o, k in by])
+                if tran and stores:
+                    for (_, by), ends in zip(charges, u.ends[len(currents):]):
+                        law(ends, [(*u.volts[k], ag0 * vals[at + o]) for o, k in by])
+            base += len(uses) * width
+        if tran:
+            out += [(*self.charge_ends[q], c1, c2, ag0 * c) for q, c1, c2, c in self.stores]
+            out += [(a, b, a, b, ag0 * c) for a, b, c in zip(self.m_a, self.m_b, vals[base:])]
+        for el in self.exprs:
+            slopes = [(c, n, g) for c, g in ckt._expr(el, x, t)[1].items()]
+            if slopes and el.ref == "v":
+                law((ckt.branch_idx[el.name], n), [(c, m, -g) for c, m, g in slopes])
+            elif slopes:
+                law((self._at(el.nodes[0]), self._at(el.nodes[1])), slopes)
+        out += [(ckt.node_idx[m], n, ckt.node_idx[m], n, 1e6) for m in held or {} if m in ckt.node_idx]
+        r1, r2, c1, c2 = np.array([f[:4] for f in out], dtype=np.intp).reshape(-1, 4).T
+        return r1, r2, c1, c2, np.array([f[4] for f in out], dtype=np.float64)
+
+    def singular(self, x: np.ndarray, t: float | None = None, tran: dict[str, Any] | None = None, held: dict[str, float] | None = None) -> bool:
+        """Whether the Jacobian at x is singular but for rounding; singular() in sparse.mjs is the same.
+
+        A few solves clear nearly every circuit. Elimination clears those with a pivot that rounding could not have made,
+        worked out again from the stamps, since in the matrix a node that only GMIN holds can look like nothing. What is left
+        is settled with 120 digits. Where a part of the circuit has no single solution but is at zero in x, nothing drives it,
+        and rounding has made nothing up.
+        """
+        n, eps = self.dim, np.finfo(float).eps
+        r1, r2, c1, c2, g = self.stamps(x, t, tran, held)
+        J, size = np.zeros((n + 1, n + 1)), np.zeros((n + 1, n + 1))
+        for row, col, sign in ((r1, c1, 1.0), (r1, c2, -1.0), (r2, c1, -1.0), (r2, c2, 1.0)):
+            np.add.at(J, (row, col), sign * g)
+            np.add.at(size, (row, col), abs(g))
+        J, size = J[:n, :n], size[:n, :n]
+        if not n or not np.isfinite(J).all():
+            return False
+        # A matrix this many roundings away from a singular one has max |inverse(J)| . size >= 1 / eps: a few solves show that.
+        with warnings.catch_warnings(), np.errstate(all="ignore"):
+            warnings.simplefilter("ignore")
+            lu, most, sign = scipy.linalg.lu_factor(J), np.ones(n), np.where(np.arange(n) % 3 % 2, -1.0, 1.0)
+            for _ in range(4):
+                most = abs(scipy.linalg.lu_solve(lu, sign * (size @ most), check_finite=False))
+                grown = most.max()
+                if not grown * DOUBTFUL * eps < 1.0:
+                    break
+                most /= grown
+            else:
+                return False
+
+        # Elimination with the largest entry left as the pivot. Row i of A is the rows of J combined as L[i] says,
+        # and an entry of A may be wrong by a few eps times that of size.
+        A, L, rows, cols = J, np.eye(n, n + 1), [], []
+        left, open_ = np.arange(n), np.arange(n)
+        while len(left):
+            block = abs(A[np.ix_(left, open_)])
+            sure = np.where(block > DOUBTFUL * eps * size[np.ix_(left, open_)], block, 0.0)
+            if not sure.any():
+                V = np.zeros((n + 1, len(open_)))
+                V[open_, np.arange(len(open_))] = 1.0
+                if cols:
+                    V[cols] = scipy.linalg.solve_triangular(A[np.ix_(rows, cols)], -A[np.ix_(rows, open_)])
+                shut = ~block.any(axis=0) & ~V[:self.ckt.n_nodes].any(axis=0)
+                if shut.any():                           # a loop of sources and inductors: only the current around it is open
+                    open_ = open_[~shut]
+                    if not len(open_):
+                        return False
+                    continue
+                W, dv = L[left][:, r1] - L[left][:, r2], V[c1] - V[c2]
+                pivot, terms = W @ (g[:, None] * dv), abs(W) @ (abs(g)[:, None] * abs(dv))
+                sure = np.where(abs(pivot) > LOST * eps * terms, abs(pivot), 0.0)
+                if not sure.any():
+                    sized = abs(V[:-1])
+                    volts = sized[:self.ckt.n_nodes]
+                    sized = np.where(volts.any(axis=0), np.pad(volts, ((0, n - len(volts)), (0, 0))), sized)
+                    driven = ((sized > 1e-9 * sized.max(axis=0)) & (abs(x) > 1e-9)[:, None]).any()
+                    return bool(driven) and self._one_rounding_away(r1, r2, c1, c2, g, n - len(cols) - len(open_))
+                A[np.ix_(left, open_)], size[np.ix_(left, open_)] = np.where(sure > 0.0, pivot, 0.0), 0.0
+            i, j = np.unravel_index(sure.argmax(), sure.shape)
+            p, k = left[i], open_[j]
+            left, open_ = np.delete(left, i), np.delete(open_, j)
+            rows.append(p)
+            cols.append(k)
+            m = A[left, k] / A[p, k]
+            size[left] += np.outer(abs(m), size[p]) + np.outer(size[left, k] / abs(A[p, k]), abs(A[p]))
+            A[left] -= np.outer(m, A[p])
+            L[left] -= np.outer(m, L[p])
+        return False
+
+    def _one_rounding_away(self, r1: np.ndarray, r2: np.ndarray, c1: np.ndarray, c2: np.ndarray, g: np.ndarray, loops: int) -> bool:
+        """Whether errors of ROUNDINGS * eps in the values g could make the matrix singular: the sum of |g * d log(det) / dg| tells.
+
+        Worked out with 120 digits, since no pivot can be trusted here. Loops of sources leave that many unknowns open.
+        """
+        n, rows = self.dim, self.ckt.n_nodes
+        inexact = ~((g == np.round(g)) & ((r1 >= rows) & (r1 < n) | (c1 >= rows) & (c1 < n)))      # a source's 1 or gain of 2 has no rounding
+        with decimal.localcontext(decimal.Context(prec=120, Emin=-10**6, Emax=10**6)):
+            zero, tiny = decimal.Decimal(0), decimal.Decimal("1e-90")
+            stamps = [(*f, decimal.Decimal(v), e) for *f, v, e in zip(r1.tolist(), r2.tolist(), c1.tolist(), c2.tolist(), g.tolist(), inexact.tolist())]
+            A: list[dict[int, decimal.Decimal]] = [{} for _ in range(n + 1)]          # sparse rows; column n + 1 + r is column r of the identity
+
+            def add(row: dict[int, decimal.Decimal], c: int, v: decimal.Decimal) -> None:
+                old = row.get(c, zero)
+                new = old + v
+                if abs(new) > tiny * max(abs(old), abs(v)):
+                    row[c] = new
+                else:
+                    row.pop(c, None)
+            for a, b, c, d, v, e in stamps:
+                for r, w in ((a, v), (b, -v)):
+                    add(A[r], c, w)
+                    add(A[r], d, -w)
+                    if e:
+                        A[r][n + 1 + r] = decimal.Decimal(1)
+            for row in A:
+                row.pop(n, None)
+            left, done = set(range(n)), {}
+            while left:
+                count: dict[int, int] = {}
+                for r in left:
+                    for c in A[r]:
+                        count[c] = count.get(c, 0) + 1
+                fill = [((count[c] - 1) * len(A[r]), r, c) for r in left for c in A[r] if c < n]
+                if not fill:
+                    break
+                _, r, c = min(fill)
+                left.remove(r)
+                done[c] = r
+                for q in range(n):
+                    if q != r and c in A[q]:
+                        m = A[q].pop(c) / A[r][c]
+                        for k, v in A[r].items():
+                            if k != c:
+                                add(A[q], k, -m * v)
+            if len(left) > loops:
+                return True
+            X = lambda c, r: A[done[c]].get(n + 1 + r, zero) / A[done[c]][c] if c in done and r < n else zero
+            total = sum((abs(v * (X(c, a) - X(c, b) - X(d, a) + X(d, b))) for a, b, c, d, v, e in stamps if e), zero)
+            return total * decimal.Decimal(ROUNDINGS * np.finfo(float).eps) >= 1
 
     def limit(self, x: np.ndarray, dx: np.ndarray, pnjlim: Any) -> np.ndarray:
         """x + dx, or less of dx where it would take a junction too far, as SPICE's pnjlim has it."""

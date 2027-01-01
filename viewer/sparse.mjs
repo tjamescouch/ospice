@@ -227,3 +227,147 @@ export class SparseLU {
     return z ? [or, om] : or;
   }
 }
+
+const DOUBTFUL = 8e3;       // an entry of the matrix this many roundings of its terms in size, or less, is worked out again from those terms
+const LOST = 64;            // and one this many roundings of those in size, or less, may be nothing but rounding
+const ROUNDINGS = 4;        // a circuit is singular if errors of this many roundings in its values could make it so
+
+// Numbers m * 2^e with 400 bits of m, for the few circuits where no pivot of the usual size can be trusted.
+const BITS = 400, bits = m => { const a = Math.abs(Number(m)); return a ? Math.floor(Math.log2(a)) + 1 : 0; };
+const big = (m, e) => { const over = bits(m) - BITS; return over > 0 ? {m: m >> BigInt(over), e: e + over} : {m, e}; };
+const exactly = v => { let e = 0; while (!Number.isInteger(v)) { v *= 2 ** 40; e -= 40; } return {m: BigInt(v), e}; };
+const height = a => (a.m ? bits(a.m) + a.e : -Infinity);
+const times = (a, b) => big(a.m * b.m, a.e + b.e);
+const over = (a, b) => { const up = Math.max(0, BITS + bits(b.m) - bits(a.m)); return big((a.m << BigInt(up)) / b.m, a.e - up - b.e); };
+const plus = (a, b) => {                                  // zero if all but the last 100 of 400 bits cancel
+  if (!a.m || !b.m) return a.m ? a : b;
+  const [p, q] = a.e >= b.e ? [a, b] : [b, a];
+  if (height(p) - height(q) > 2 * BITS) return p;
+  const sum = big((p.m << BigInt(p.e - q.e)) + q.m, q.e);
+  return height(sum) < Math.max(height(a), height(b)) - 300 ? {m: 0n, e: 0} : sum;
+};
+const minus = a => ({m: -a.m, e: a.e});
+
+// Whether errors of ROUNDINGS * eps in the values g could make the matrix singular: the sum of |g * d log(det) / dg| tells.
+// Loops of sources leave that many unknowns open.
+function oneRoundingAway(n, nodes, flows, loops) {
+  const zero = {m: 0n, e: 0}, at = i => (i < 0 ? n : i), stamps = [];
+  const A = Array.from({length: n + 1}, () => new Map()); // sparse rows; column n + 1 + r is column r of the identity
+  const add = (row, c, v) => { const sum = plus(row.get(c) ?? zero, v); if (sum.m) row.set(c, sum); else row.delete(c); };
+  for (let f = 0; f < flows.length; f += 5) {
+    const [a, b, c, d] = [flows[f], flows[f + 1], flows[f + 2], flows[f + 3]].map(at), g = flows[f + 4], v = exactly(g);
+    const inexact = !(Number.isInteger(g) && (a >= nodes && a < n || c >= nodes && c < n));       // a source's 1 or gain of 2 has no rounding
+    stamps.push([a, b, c, d, v, inexact]);
+    for (const [r, w] of [[a, v], [b, minus(v)]]) { add(A[r], c, w); add(A[r], d, minus(w)); if (inexact) A[r].set(n + 1 + r, {m: 1n, e: 0}); }
+  }
+  for (const row of A) row.delete(n);
+  const left = new Set(Array.from({length: n}, (_, i) => i)), done = new Map();
+  while (left.size) {
+    const count = new Map();
+    for (const r of left) for (const c of A[r].keys()) count.set(c, (count.get(c) ?? 0) + 1);
+    let best = null;
+    for (const r of left) for (const c of A[r].keys()) if (c < n) { const fill = (count.get(c) - 1) * A[r].size; if (!best || fill < best[0]) best = [fill, r, c]; }
+    if (!best) break;
+    const [, r, c] = best, d = A[r].get(c);
+    left.delete(r); done.set(c, r);
+    for (let q = 0; q < n; q++) if (q !== r && A[q].has(c)) {
+      const m = minus(over(A[q].get(c), d));
+      A[q].delete(c);
+      for (const [k, v] of A[r]) if (k !== c) add(A[q], k, times(m, v));
+    }
+  }
+  if (left.size > loops) return true;
+  const X = (c, r) => { const row = done.has(c) && r < n ? A[done.get(c)] : null, v = row?.get(n + 1 + r); return v ? over(v, row.get(c)) : zero; };
+  let sum = zero;
+  for (const [a, b, c, d, v, inexact] of stamps) if (inexact) {
+    const part = times(v, plus(plus(X(c, a), minus(X(c, b))), plus(minus(X(d, a)), X(d, b))));
+    sum = plus(sum, part.m < 0n ? minus(part) : part);
+  }
+  return Number(sum.m) * 2 ** Math.max(-1000, Math.min(500, sum.e)) * ROUNDINGS * Number.EPSILON >= 1;
+}
+
+// Whether a matrix is singular but for rounding, as Equations.singular() in equations.py finds it. A few solves clear nearly
+// every circuit. Elimination clears those with a pivot that rounding could not have made, worked out again from the stamps,
+// since in the matrix a node that only GMIN holds can look like nothing. What is left is settled with 400 bits.
+// flows lists the stamps, five numbers each: r1, r2, c1, c2, g for g * (x[c1] - x[c2]) from row r1 to row r2, -1 for none.
+// lu has the matrix factored; the first `nodes` unknowns of the solution x are voltages. Where a part of the circuit has no
+// single solution but is at zero in x, nothing drives it, and rounding has made nothing up.
+export function singular(x, nodes, flows, lu) {
+  const eps = Number.EPSILON, count = flows.length / 5, n = x.length;
+  for (let f = 4; f < flows.length; f += 5) if (!Number.isFinite(flows[f])) return false;
+  // A matrix this many roundings away from a singular one has max |inverse| . size >= 1 / eps: a few solves show that.
+  let most = new Float64Array(n).fill(1), doubt = false;
+  for (let turn = 0; turn < 4 && !doubt; turn++) {
+    const b = new Float64Array(n);
+    for (let f = 0; f < flows.length; f += 5) {
+      const [r1, r2, c1, c2, g] = [flows[f], flows[f + 1], flows[f + 2], flows[f + 3], flows[f + 4]];
+      const a = Math.abs(g) * ((c1 < 0 ? 0 : most[c1]) + (c2 < 0 ? 0 : most[c2]));
+      if (r1 >= 0) b[r1] += a;
+      if (r2 >= 0) b[r2] += a;
+    }
+    most = lu.solve(b.map((v, i) => (i % 3 % 2 ? -v : v))).map(Math.abs);
+    const grown = most.reduce((a, v) => (v > a || v !== v ? v : a), 0);
+    doubt = !(grown * DOUBTFUL * eps < 1);
+    for (let i = 0; i < n; i++) most[i] /= grown;
+  }
+  if (!doubt) return false;
+
+  // Elimination with the largest entry left as the pivot. Row i of A is the rows of the matrix combined as L[i] says,
+  // and an entry of A may be wrong by a few eps times that of size. Row and column n are the ground's.
+  const table = w => Array.from({length: n + 1}, () => new Float64Array(w)), A = table(n + 1), size = table(n + 1), L = table(n + 1);
+  for (let f = 0; f < flows.length; f += 5) {
+    const g = flows[f + 4];
+    for (const [r, s] of [[flows[f], 1], [flows[f + 1], -1]]) if (r >= 0) for (const [c, t] of [[flows[f + 2], 1], [flows[f + 3], -1]]) if (c >= 0) { A[r][c] += s * t * g; size[r][c] += Math.abs(g); }
+  }
+  for (let i = 0; i < n; i++) L[i][i] = 1;
+  const rows = [], cols = [], left = Array.from({length: n}, (_, i) => i);
+  let open = [...left];
+  const largest = (entry, limit) => {                     // [entry, row, column], or null if none is above its limit
+    let best = null;
+    for (const i of left) for (const c of open) { const a = Math.abs(entry(i, c)); if (a > limit(i, c) && !(best && a <= best[0])) best = [a, i, c]; }
+    return best;
+  };
+  while (left.length && open.length) {
+    let best = largest((i, c) => A[i][c], (i, c) => DOUBTFUL * eps * size[i][c]);
+    if (!best) {
+      const V = new Map(open.map(c => {                   // the unknowns that column c leaves without any effect on the rows done
+        const v = new Float64Array(n + 1);
+        v[c] = 1;
+        for (let k = rows.length - 1; k >= 0; k--) {
+          let a = -A[rows[k]][c];
+          for (let q = k + 1; q < cols.length; q++) a -= A[rows[k]][cols[q]] * v[cols[q]];
+          v[cols[k]] = a / A[rows[k]][cols[k]];
+        }
+        return [c, v];
+      }));
+      // A loop of sources and inductors is left alone: only the current around it is open.
+      const some = open.filter(c => left.some(i => A[i][c] !== 0) || V.get(c).subarray(0, nodes).some(v => v !== 0));
+      if (some.length < open.length) { open = some; continue; }
+      const at = i => (i < 0 ? n : i);
+      for (const i of left) for (const c of open) {
+        const w = L[i], v = V.get(c);
+        let sum = 0, terms = 0;
+        for (let k = 0; k < count; k++) {
+          const f = 5 * k, a = (w[at(flows[f])] - w[at(flows[f + 1])]) * flows[f + 4] * (v[at(flows[f + 2])] - v[at(flows[f + 3])]);
+          sum += a; terms += Math.abs(a);
+        }
+        A[i][c] = Math.abs(sum) > LOST * eps * terms ? sum : 0; size[i][c] = 0;
+      }
+      best = largest((i, c) => A[i][c], () => 0);
+      if (!best) return open.some(c => {                  // is anything there driven?
+        const v = V.get(c), volts = v.subarray(0, nodes), most = volts.reduce((a, u) => Math.max(a, Math.abs(u)), 0);
+        return most > 0 ? volts.some((u, i) => Math.abs(u) > 1e-9 * most && Math.abs(x[i]) > 1e-9) : v.some((u, i) => u !== 0 && Math.abs(x[i]) > 1e-9);
+      }) && oneRoundingAway(n, nodes, flows, n - cols.length - open.length);
+    }
+    const [, p, k] = best, top = A[p], d = top[k];
+    left.splice(left.indexOf(p), 1); open.splice(open.indexOf(k), 1);
+    rows.push(p); cols.push(k);
+    for (const i of left) {
+      const m = A[i][k] / d, e = size[i][k] / Math.abs(d);
+      if (m === 0 && e === 0) continue;
+      for (const c of open) { size[i][c] += Math.abs(m) * size[p][c] + e * Math.abs(top[c]); A[i][c] -= m * top[c]; }
+      if (m !== 0) for (let c = 0; c < n; c++) L[i][c] -= m * L[p][c];
+    }
+  }
+  return false;
+}

@@ -4,7 +4,7 @@
     res = ospice.simulate(deck_text)      # .op, .dc (1D & 2D), .ac, .tran, .noise, .sens
     for step, prog, q, kcl in ospice.evolve(ospice.RECTIFIER_MC, chunks=30): ...
 
-Supports R, C, L, K (mutual inductance / transformers), V, I (DC/AC/SIN/PULSE/PWL),
+Supports R, C, L, K (mutual inductance / transformers), V, I (DC/AC/SIN/PULSE/PWL/EXP/SFFM),
 E (VCVS), G (VCCS), F (CCCS), H (CCVS), D (Shockley + Zener BV/IBV + CJO/TT),
 M (NMOS/PMOS Level-1 with bulk junctions and Meyer capacitances, or EKV-style), J (NJF/PJF JFET), Q (NPN/PNP Gummel-Poon),
 B (expression sources), S and W (switches), .temp, .nodeset, .tran uic, .subckt / .ends + X hierarchical subcircuits, .param, .ic, and adjoint .sens / .noise.
@@ -13,9 +13,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 import functools
+import itertools
 import math
 import pathlib
 import re
+import warnings
 from typing import Any, NamedTuple
 
 import jax
@@ -54,6 +56,7 @@ COMPILE_AFTER = 1000         # .tran steps, from where on it pays to compile the
 PREDICTED_ITERATIONS = 20    # a .tran step that starts from a prediction and needs more starts again from the last point
 VT_300K = 0.025852  # kT/q at 300 K, used only by the precompiled ensemble (sel/ensemble.sel)
 GMIN_DEFAULT = 1e-12
+SINGULAR = "The circuit has no single solution, its equations are singular: look for a negative resistance or a controlled source that cancels the rest"
 
 
 class Drift(RuntimeError):
@@ -166,7 +169,7 @@ def evolve(cfg: dict[str, Any], chunks: int):
 # ---- 2. SPICE Netlist & Subcircuit Parser -----------------------------------------------------------------------
 
 _SUFFIX = {
-    "t": 1e12, "g": 1e9, "meg": 1e6, "x": 1e6, "k": 1e3,
+    "t": 1e12, "g": 1e9, "meg": 1e6, "k": 1e3,
     "mil": 25.4e-6, "m": 1e-3, "u": 1e-6, "n": 1e-9, "p": 1e-12, "f": 1e-15,
 }
 _NUM_RE = re.compile(r"^([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)([a-zA-Z]*)$")
@@ -183,7 +186,7 @@ def parse_val(tok: str, params: dict[str, float] | None = None) -> float:
     suf = m.group(2).lower()
     if not suf:
         return val
-    for k in ("meg", "mil", "t", "g", "x", "k", "m", "u", "n", "p", "f"):
+    for k in ("meg", "mil", "t", "g", "k", "m", "u", "n", "p", "f"):
         if suf.startswith(k):
             return val * _SUFFIX[k]
     return val
@@ -227,9 +230,16 @@ class WaveformSpec:
             if tau < tr + pw + tf:
                 return v2 + (v1 - v2) * ((tau - tr - pw) / tf)
             return v1
-        if self.kind == "pwl":
-            if len(a) < 2:
+        if self.kind == "exp":
+            v1, v2, td1, tau1, td2, tau2 = a + [0.0, 0.0, math.inf, 1.0, math.inf, 1.0][len(a):]
+            return v1 + (v2 - v1) * (math.expm1(-max(0.0, t - td2) / tau2) - math.expm1(-max(0.0, t - td1) / tau1))
+        if self.kind == "sffm":
+            vo, va, fc, mdi, fs, td, phase_m, phase_c = a + [0.0] * (8 - len(a))
+            if t <= td:                  # as in ngspice, nothing yet, VO included
                 return 0.0
+            w = 2.0 * math.pi * (t - td)
+            return vo + va * math.sin(w * fc + math.radians(phase_c) + min(mdi, fc / fs) * math.sin(w * fs + math.radians(phase_m)))
+        if self.kind == "pwl":
             pts = [(a[i], a[i + 1]) for i in range(0, len(a) - 1, 2)]
             if t <= pts[0][0]:
                 return pts[0][1]
@@ -240,6 +250,31 @@ class WaveformSpec:
                     return y0 if t1 == t0 else y0 + (y1 - y0) * ((t - t0) / (t1 - t0))
         return 0.0
 
+    def complete(self, tstep: float, tstop: float) -> "WaveformSpec":
+        """With the values that a missing or zero one stands for, which SPICE takes from the .tran line."""
+        a = list(self.args)
+        if self.kind == "sin":
+            a += [0.0] * (3 - len(a))
+            a[2] = a[2] or 1.0 / tstop
+        elif self.kind == "pulse":
+            if len(a) == 5:
+                a.append(0.0)            # as in ngspice 47: with TF but no PW, down again at once
+            a += [0.0] * (5 - len(a))
+            a[3], a[4] = a[3] or tstep, a[4] or tstep
+        elif self.kind == "exp":
+            a += [0.0] * (6 - len(a))
+            a[2], a[3] = a[2] or tstep, a[3] or tstep
+            a[4], a[5] = a[4] or a[2] + tstep, a[5] or tstep
+        return WaveformSpec(self.kind, a)
+
+    @property
+    def fastest(self) -> float:
+        """The highest frequency in it, of those that no corner shows."""
+        a = self.args
+        if self.kind == "sffm":
+            return a[2] + min(a[3] * a[4], a[2])
+        return a[2] if self.kind == "sin" and len(a) > 2 else 0.0
+
     def corners(self, tstop: float) -> list[float]:
         """Times in (0, tstop) where the waveform's slope jumps."""
         a = self.args
@@ -247,6 +282,10 @@ class WaveformSpec:
             out = [a[3]] if len(a) > 3 else []
         elif self.kind == "pwl":
             out = a[0::2]
+        elif self.kind == "exp":
+            out = a[2:5:2]
+        elif self.kind == "sffm":
+            out = a[5:6]
         elif self.kind == "pulse":
             td = a[2] if len(a) > 2 else 0.0
             tr = a[3] if len(a) > 3 and a[3] > 0 else 1e-12
@@ -287,47 +326,55 @@ class Deck:
     ic: dict[str, float] = field(default_factory=dict)
     options: dict[str, str] = field(default_factory=dict)
     nodeset: dict[str, float] = field(default_factory=dict)
+    gmin: float = GMIN_DEFAULT
     temp: float = TEMP_K       # of the circuit, and what the .model cards were measured at, in kelvin
     tnom: float = TEMP_K
     tran: dict[str, Any] = field(default_factory=dict)      # start, max and uic of the .tran line
+    left_out: list[str] = field(default_factory=list)       # what this engine does not do and the browser's does
     optimize: tuple[list[Any], list[Any]] | None = None     # parts and targets, see optimize.py
 
 
-def _parse_source_spec(rest: str, params: dict[str, float]) -> tuple[float, float, float, WaveformSpec | None]:
-    dc_val, ac_mag, ac_ph, wave = 0.0, 0.0, 0.0, None
-    m_wave = re.search(r"\b(sin|pulse|pwl)\s*\(([^)]*)\)", rest, flags=re.I)
-    if m_wave:
-        wkind = m_wave.group(1).lower()
-        wargs = [parse_val(x, params) for x in re.split(r"[\s,]+", m_wave.group(2).strip()) if x]
-        wave = WaveformSpec(wkind, wargs)
-        rest = (rest[:m_wave.start()] + " " + rest[m_wave.end():]).strip()
+# How many values each waveform takes.
+WAVES = {"sin": (2, 6), "sine": (2, 6), "pulse": (2, 7), "pwl": (2, 1 << 30), "exp": (2, 6), "sffm": (5, 8)}
 
-    toks = [t for t in re.split(r"[\s,]+", rest.strip()) if t]
-    i, dc_explicit = 0, False
-    while i < len(toks):
-        tl = toks[i].lower()
-        if tl == "dc" and i + 1 < len(toks):
-            dc_val = parse_val(toks[i + 1], params); dc_explicit = True; i += 2
-        elif tl.startswith("dc="):
-            dc_val = parse_val(toks[i].split("=", 1)[1], params); dc_explicit = True; i += 1
-        elif tl == "ac" and i + 1 < len(toks):
-            ac_mag = parse_val(toks[i + 1], params); i += 2
-            if i < len(toks):
-                try:
-                    ac_ph = parse_val(toks[i], params); i += 1
-                except ValueError:
-                    pass
-        elif not dc_explicit:
-            try:
-                dc_val = parse_val(toks[i], params); dc_explicit = True
-            except ValueError:
-                pass
-            i += 1
+
+def _parse_source_spec(rest: str, params: dict[str, float]) -> tuple[float, float, float, WaveformSpec | None]:
+    dc, ac_mag, ac_ph, wave = None, 0.0, 0.0, None
+    toks = [t for t in re.split(r"[\s,()]+", re.sub(r"\b(dc|ac)\s*=", r" \1 ", rest, flags=re.I)) if t]
+    at, bare = 0, False
+
+    def number() -> float | None:
+        nonlocal at
+        try:
+            v = parse_val(toks[at], params)
+        except (IndexError, ValueError):
+            return None
+        at += 1
+        return v
+
+    while at < len(toks):
+        word = toks[at].lower()
+        if dc is None and (v := number()) is not None:
+            dc, bare = v, True
+            continue
+        at += 1
+        if word == "dc" and (v := number()) is not None:
+            dc = dc if bare else v       # in ngspice a plain value first wins over DC, and the last DC over the others
+        elif word == "ac":
+            ac_mag, ac_ph = (1.0 if (v := number()) is None else v), number() or 0.0
+        elif word in WAVES and wave is None:
+            args = list(iter(number, None))
+            low, high = WAVES[word]
+            if not low <= len(args) <= high or word == "pwl" and (len(args) % 2 or any(b < a for a, b in zip(args[0::2], args[2::2]))):
+                raise ValueError(f"Cannot parse {word.upper()}: it needs {'pairs of a time and a value, in order' if word == 'pwl' else f'{low} to {high} numbers'}")
+            if word == "sffm" and not (args[2] > 0.0 and args[4] > 0.0):
+                raise ValueError("SFFM needs frequencies above zero")
+            wave = WaveformSpec("sin" if word == "sine" else word, args)
         else:
-            i += 1
-    if not dc_explicit and wave is not None:
-        dc_val = wave.eval_at(0.0)
-    return dc_val, ac_mag, ac_ph, wave
+            raise ValueError(f"Unsupported in a source: {toks[at - 1]}")
+    if dc is None:
+        dc = wave.eval_at(0.0) if wave else 0.0
+    return dc, ac_mag, ac_ph, wave
 
 
 def _norm_node(n: str) -> str:
@@ -344,8 +391,8 @@ def _tail(lead: str, toks: list[str], params: dict[str, float], line: str) -> di
     extra: dict[str, float] = {}
     for tok in toks:
         k, eq, v = tok.lower().partition("=")
-        if eq and lead == "R" and k in ("noisy", "ac") or not eq and k in FLAGS and lead in "DQJMS":
-            continue             # nothing here depends on these but where Newton starts
+        if not eq and k in FLAGS and lead in "DQJMS":
+            continue             # nothing depends on these but where Newton starts
         if eq and k == "ic" and lead in "DQJM":
             raise ValueError(f"Unsupported IC on a device: {line}")
         if eq and k not in cards.INSTANCE.get(lead, ()) or not eq and (lead not in "DQJ" or "area" in extra):
@@ -362,6 +409,58 @@ def _model_at(toks: list[str], lead: str, models: dict[str, Any]) -> int:
     return 5 if fourth and toks[4].lower() not in models and toks[5].lower() in models else 4
 
 
+# The fewest words on each kind of element line.
+LEAST = {"R": 4, "C": 4, "L": 4, "K": 4, "V": 3, "I": 3, "D": 3, "J": 4, "M": 5, "Q": 4, "E": 6, "G": 6, "F": 5, "H": 5, "B": 4, "S": 6, "W": 5, "X": 2}
+
+
+class Line(str):
+    """A card, and the number of its first line in the deck."""
+    at = 0
+
+    def like(self, text: str) -> "Line":
+        out = Line(text)
+        out.at = self.at
+        return out
+
+
+class _Where:
+    """Puts the line's number and text on any complaint about it."""
+
+    def __init__(self) -> None:
+        self.line: str = ""
+
+    def __enter__(self) -> "_Where":
+        return self
+
+    def __exit__(self, kind: Any, e: Any, tb: Any) -> None:
+        if isinstance(e, ValueError) and getattr(self.line, "at", 0):
+            text = str(e)
+            raise ValueError(f"line {self.line.at}: {text}" + ("" if self.line.lower() in text.lower() else f", in {self.line}")) from e
+
+
+def _behavioural(line: str) -> str:
+    """An E, G, F or H line with VALUE= or POLY as V=<expression> or I=<expression>, and any other line as it is."""
+    lead = line[0].upper()
+    if lead not in "EGFH":
+        return line
+    head, rest = line.split(None, 3)[:3], (line.split(None, 3) + [""] * 4)[3]
+    gives = "V" if lead in "EH" else "I"
+    if m := re.match(r"value\s*=\s*(.*)$", rest, flags=re.I):
+        if not m[1]:
+            raise ValueError(f"Cannot parse VALUE= without an expression: {line}")
+        return f"{' '.join(head)} {gives}={m[1]}"
+    if not (m := re.match(r"poly\s*\(\s*(\d+)\s*\)(.*)$", rest, flags=re.I)):
+        return line
+    n, toks = int(m[1]), re.split(r"[\s,()]+", m[2].strip(" ,()"))
+    each = 2 if lead in "EG" else 1
+    if n < 1 or len(toks) < each * n + 2:        # SPICE2 took a lone coefficient as a gain; ngspice refuses it, and so does this
+        raise ValueError(f"Cannot parse POLY({n}): it needs {n * each} names, then two coefficients or more")
+    read = [f"v({toks[2 * i]},{toks[2 * i + 1]})" if each == 2 else f"i({toks[i]})" for i in range(n)]
+    coefs = toks[each * n:]
+    terms = (c for degree in itertools.count() for c in itertools.combinations_with_replacement(read, degree))
+    return f"{' '.join(head)} {gives}={'+'.join('*'.join([f'({c})', *t]) for c, t in zip(coefs, terms))}"
+
+
 def _split(line: str) -> list[str]:
     return re.sub(r"\s*=\s*", "=", line).split()
 
@@ -372,12 +471,14 @@ def _parse_elem_line(line: str, params: dict[str, float], models: dict[str, Any]
     toks = _split(line)
     name = toks[0].lower()
     nodes = lambda n: [_norm_node(t) for t in toks[1:1 + n]]
-    if len(toks) < {"R": 4, "C": 4, "L": 4, "K": 4, "V": 3, "I": 3, "D": 3, "J": 4, "M": 5, "Q": 4, "E": 6, "G": 6, "F": 5, "H": 5, "B": 4, "S": 6, "W": 5}.get(lead, 0):
-        raise ValueError(f"Cannot parse an incomplete element line: {line}")
+    if lead in "EGFH" and re.match("[vi]=", toks[3] if len(toks) > 3 else "", flags=re.I):
+        lead = "B"
     if lead in ("R", "C", "L"):
         return Element(lead, name, nodes(2), val=parse_val(toks[3], params), extra=_tail(lead, toks[4:], params, line))
     if lead == "K":
         # Kname L1 L2 coupling
+        if len(toks) > 4 or abs(parse_val(toks[3], params)) > 1.0:
+            raise ValueError(f"Unsupported: K takes two inductors and a coupling of at most 1: {line}")
         return Element("K", name, [], ref=toks[1].lower(), ref2=toks[2].lower(), val=parse_val(toks[3], params))
     if lead in ("V", "I"):
         rest = line.split(None, 3)[3] if len(toks) > 3 else "0"
@@ -396,6 +497,8 @@ def _parse_elem_line(line: str, params: dict[str, float], models: dict[str, Any]
             return Element("Q", name, nodes(3), model="npn_default")
         at = _model_at(toks, lead, models)
         return Element("Q", name, nodes(at - 1), model=toks[at].lower(), extra=_tail("Q", toks[at + 1:], params, line))
+    if len(toks) > {"E": 6, "G": 6, "F": 5, "H": 5}.get(lead, len(toks)):
+        raise ValueError(f"Unsupported setting {toks[-1]!r}: {line}")
     if lead in ("E", "G"):
         return Element(lead, name, nodes(4), val=parse_val(toks[5], params))
     if lead in ("F", "H"):
@@ -427,6 +530,7 @@ def _expand_subckts(
     node_map: dict[str, str] | None = None,
     models: dict[str, Any] | None = None,
     everywhere: frozenset[str] = frozenset(),
+    where: _Where | None = None,
 ) -> list[str]:
     out: list[str] = []
     nmap = {n: n for n in everywhere} | (node_map or {})     # .global nodes have one name throughout
@@ -435,7 +539,14 @@ def _expand_subckts(
 
     for line in lines:
         lead = line[0].upper()
+        if where is not None:
+            where.line = line
+        whole, line = line, _behavioural(line)
+        lead = "B" if line is not whole else lead
         toks = _split(line)
+        if len(toks) < LEAST.get(lead, 0):
+            raise ValueError(f"Cannot parse an incomplete element line: {whole}")
+        made: str
         if lead == "X":
             inst = toks[0][1:].lower()
             pos = [t for t in toks[1:] if "=" not in t]
@@ -448,56 +559,77 @@ def _expand_subckts(
                 raise ValueError(f"Subckt {sub_name} expects {len(ports)} ports, got {len(actual_nodes)}")
             child_map = {p: map_n(a) for p, a in zip(ports, actual_nodes)}
             child_pref = f"{prefix}{inst}_"
-            out.extend(_expand_subckts(body, subckts, prefix=child_pref, node_map=child_map, models=models, everywhere=everywhere))
+            out.extend(_expand_subckts(body, subckts, prefix=child_pref, node_map=child_map, models=models, everywhere=everywhere, where=where))
+            continue
         else:
             # Rewrite element name, node tokens, and inductor/vsource references
             ename = map_el(toks[0])
             if lead in ("R", "C", "L"):
-                out.append(f"{ename} {map_n(toks[1])} {map_n(toks[2])} {' '.join(toks[3:])}")
+                made = f"{ename} {map_n(toks[1])} {map_n(toks[2])} {' '.join(toks[3:])}"
             elif lead in ("V", "I"):
                 rest = line.split(None, 3)[3] if len(toks) > 3 else "0"
-                out.append(f"{ename} {map_n(toks[1])} {map_n(toks[2])} {rest}")
+                made = f"{ename} {map_n(toks[1])} {map_n(toks[2])} {rest}"
             elif lead == "D":
-                out.append(f"{ename} {map_n(toks[1])} {map_n(toks[2])} {' '.join(toks[3:])}")
+                made = f"{ename} {map_n(toks[1])} {map_n(toks[2])} {' '.join(toks[3:])}"
             elif lead in ("Q", "J", "M"):
                 n = _model_at(toks, lead, models or {}) if lead in "QM" and len(toks) > 4 else 4
-                out.append(" ".join([ename, *map(map_n, toks[1:n]), *toks[n:]]))
+                made = " ".join([ename, *map(map_n, toks[1:n]), *toks[n:]])
             elif lead == "S":
-                out.append(" ".join([ename, *map(map_n, toks[1:5]), *toks[5:]]))
+                made = " ".join([ename, *map(map_n, toks[1:5]), *toks[5:]])
             elif lead == "W":
-                out.append(" ".join([ename, *map(map_n, toks[1:3]), map_el(toks[3]), *toks[4:]]))
+                made = " ".join([ename, *map(map_n, toks[1:3]), map_el(toks[3]), *toks[4:]])
             elif lead == "B":
                 own = lambda m: f"{m[1]}({','.join((map_n if m[1] in 'vV' else map_el)(n) for n in m.groups()[1:] if n)})"
-                out.append(f"{ename} {map_n(toks[1])} {map_n(toks[2])} {re.sub(r'(?<![A-Za-z0-9_])' + expr.PROBE.pattern, lambda m: ' ' + own(m), line.split(None, 3)[3], flags=re.I)}")
+                made = f"{ename} {map_n(toks[1])} {map_n(toks[2])} {re.sub(r'(?<![A-Za-z0-9_])' + expr.PROBE.pattern, lambda m: ' ' + own(m), line.split(None, 3)[3], flags=re.I)}"
             elif lead in ("E", "G"):
-                out.append(f"{ename} {map_n(toks[1])} {map_n(toks[2])} {map_n(toks[3])} {map_n(toks[4])} {' '.join(toks[5:])}")
+                made = f"{ename} {map_n(toks[1])} {map_n(toks[2])} {map_n(toks[3])} {map_n(toks[4])} {' '.join(toks[5:])}"
             elif lead in ("F", "H"):
-                out.append(f"{ename} {map_n(toks[1])} {map_n(toks[2])} {map_el(toks[3])} {' '.join(toks[4:])}")
+                made = f"{ename} {map_n(toks[1])} {map_n(toks[2])} {map_el(toks[3])} {' '.join(toks[4:])}"
             elif lead == "K":
-                out.append(f"{ename} {map_el(toks[1])} {map_el(toks[2])} {toks[3]}")
+                made = f"{ename} {map_el(toks[1])} {map_el(toks[2])} {' '.join(toks[3:])}"
             else:
                 raise ValueError(f"Unsupported SPICE element line: {line}")
+        out.append(whole.like(made) if isinstance(whole, Line) else made)
     return out
 
 
+# Requests for output. Every node voltage and source current comes back anyway.
+OUTPUT = {".print", ".plot", ".save", ".probe", ".width", ".title", ".backanno"}
+# How many words may follow each analysis.
+TAKES = {".op": (0,), ".dc": (4, 8), ".ac": (4,), ".tran": (2, 3, 4), ".noise": (6, 7), ".sens": (1,)}
+
+
+def _inside(node: str) -> str:
+    """ngspice's name of a node in a subcircuit, x1.x2.n, as it is here: 1_2_n."""
+    *outer, last = _norm_node(node.strip()).split(".")
+    return "".join(f"{x[1:]}_" for x in outer) + last if outer and all(x.startswith("x") for x in outer) else _norm_node(node.strip())
+
+
+def _probed(tok: str) -> str:
+    m = re.fullmatch(r"v\s*\(\s*([^)]+?)\s*\)", tok, flags=re.I)
+    return _inside(m[1] if m else tok)
+
+
 def parse_deck(text: str) -> Deck:
+    with _Where() as where:
+        return _parse_deck(text, where)
+
+
+def _parse_deck(text: str, where: _Where) -> Deck:
     if re.search(r"(?im)^\s*\.digital\b", text):
         raise ValueError(".digital decks run in viewer/spice.mjs only: ospice.py has no Verilog kernel")
     raw_lines = text.splitlines()
     title = raw_lines[0].strip() if raw_lines else "untitled"
-    valid_starts = ("*", ".", "R", "C", "L", "K", "V", "I", "D", "M", "J", "Q", "E", "G", "F", "H", "X")
-    joined: list[str] = []
-    for idx, raw in enumerate(raw_lines):
-        s0 = raw.strip()
-        if idx == 0 and not (s0[:1].upper() in valid_starts):
-            continue
+    joined: list[Line] = []
+    for idx, raw in enumerate(raw_lines[1:], 2):         # the first line is the title, whatever it says
         line = re.split(r"[;$]", raw, maxsplit=1)[0].strip()
         if not line or line.startswith("*"):
             continue
         if line.startswith("+") and joined:
-            joined[-1] += " " + line[1:].strip()
+            joined[-1] = joined[-1].like(f"{joined[-1]} {line[1:].strip()}")
         else:
-            joined.append(line)
+            joined.append(Line(line))
+            joined[-1].at = idx
 
     params: dict[str, float] = {}
     models: dict[str, tuple[str, dict[str, float]]] = {}
@@ -506,15 +638,21 @@ def parse_deck(text: str) -> Deck:
     nodeset: dict[str, float] = {}
     options: dict[str, str] = {}
     temps: dict[str, float] = {}
+    temp_card: dict[str, float] = {}         # .temp beats .options temp, in either order
+    left_out: list[str] = []
     tran: dict[str, Any] = {}
     everywhere: set[str] = set()
 
     def add_model(line: str) -> None:
-        m = re.match(r"\.model\s+(\S+)\s+([A-Za-z0-9_]+)\s*\(?([^)]*)\)?", line, flags=re.I)
+        m = re.match(r"\.model\s+(\S+)\s+([A-Za-z0-9_]+)(.*)$", line, flags=re.I)
         if not m:
             raise ValueError(f"Cannot parse the model: {line}")
         name, mtype = m.group(1).lower(), m.group(2).lower()
-        mpars = {k.lower(): parse_val(v, params) for k, v in re.findall(r"([A-Za-z_]\w*)\s*=\s*([^\s,)]+)", m.group(3))}
+        given = re.findall(r"([A-Za-z_]\w*)\s*=\s*([^\s,()]+)", m.group(3))
+        left = re.sub(r"[A-Za-z_]\w*\s*=\s*[^\s,()]+|[\s,()]+", " ", m.group(3)).split()
+        if left and mtype in cards.KINDS:
+            raise ValueError(f"Cannot parse {left[0]!r} in the model: {line}")
+        mpars = cards.card(mtype, {k.lower(): v for k, v in given}, lambda v: parse_val(v, params))
         if models.setdefault(name, (mtype, mpars)) != (mtype, mpars):
             raise ValueError(f"Unsupported: .model {name} is given twice, differently")
 
@@ -523,7 +661,13 @@ def parse_deck(text: str) -> Deck:
     optimize: tuple[list[Any], list[Any]] | None = None
 
     cur_sub: tuple[str, list[str], list[str]] | None = None
+    cards_of: dict[str, Line] = {}       # where each analysis and each named node stands, to complain about later
+    named: list[tuple[Line, str]] = []
+    ended = False
     for line in joined:
+        where.line = line
+        if ended:
+            raise ValueError(f"Unsupported after .end: {line}")
         if line.lower().startswith(".subckt"):
             toks = line.split()
             sname = toks[1].lower()
@@ -545,25 +689,39 @@ def parse_deck(text: str) -> Deck:
         if line.startswith("."):
             toks = line.split()
             cmd = toks[0].lower()
+            if cmd in TAKES:
+                words = [t for t in toks[1:] if cmd != ".tran" or t.lower() != "uic"]
+                if len(words) not in TAKES[cmd]:
+                    raise ValueError(f"Cannot parse {cmd} with {len(words)} values: {line}")
+                if cmd != ".op" and any(kind == cmd[1:] for kind, _ in analyses):
+                    raise ValueError(f"Unsupported: a second {cmd}: {line}")
             if cmd == ".end":
-                break
+                ended = True
+                continue
             if cmd == ".param":
                 for kv in re.findall(r"([A-Za-z_]\w*)\s*=\s*([^\s]+)", line[6:]):
                     params[kv[0].lower()] = parse_val(kv[1], params)
             elif cmd in (".option", ".options"):
-                options.update((k.lower(), v.lower()) for k, v in re.findall(r"([A-Za-z_]\w*)\s*=\s*([^\s]+)", line))
-                temps.update({k: parse_val(options[k], params) for k in ("temp", "tnom") if k in options})
+                for k, v in re.findall(r"([^\s=,]+)(?:\s*=\s*([^\s,]+))?", line.split(None, 1)[1] if len(toks) > 1 else ""):
+                    k, v = k.lower(), v.lower()
+                    if k in ("temp", "tnom", "gmin"):
+                        temps[k] = parse_val(v, params)
+                    elif k == "method" and v[:4] not in ("trap", "gear") or k not in ("method", "step", *cards.OPTIONS):
+                        raise ValueError(f"Unsupported option {k}{'=' * bool(v)}{v}: {line}")
+                    options[k] = v[:4] if k == "method" else v
             elif cmd in (".ic", ".nodeset"):
-                for nm, val_s in re.findall(r"v\s*\(\s*([^)]+)\s*\)\s*=\s*([^\s]+)", line, flags=re.I):
-                    (ic if cmd == ".ic" else nodeset)[_norm_node(nm.strip())] = parse_val(val_s, params)
+                pair = r"v\s*\(\s*([^)]+?)\s*\)\s*=\s*([^\s,]+)"
+                if left := re.sub(pair, "", line, flags=re.I).replace(",", " ").split()[1:]:
+                    raise ValueError(f"Unsupported in {cmd}: {' '.join(left)}")
+                for nm, val_s in re.findall(pair, line, flags=re.I):
+                    (ic if cmd == ".ic" else nodeset)[_inside(nm)] = parse_val(val_s, params)
+                    named.append((line, _inside(nm)))
             elif cmd == ".temp":
                 if len(toks) != 2:
                     raise ValueError(f"Unsupported .temp with several temperatures: {line}")
-                temps["temp"] = parse_val(toks[1], params)
+                temp_card["temp"] = parse_val(toks[1], params)
             elif cmd == ".global":
                 everywhere.update(map(_norm_node, toks[1:]))
-            elif cmd in (".lib", ".include", ".inc", ".if", ".func"):
-                raise ValueError(f"Unsupported {cmd}: {line}")
             elif cmd == ".model":
                 add_model(line)
             elif cmd in (".optimize", ".optimise"):
@@ -572,33 +730,72 @@ def parse_deck(text: str) -> Deck:
                 optimize = ((optimize or ([], []))[0] + parts, (optimize or ([], []))[1] + targets)
             elif cmd == ".op":
                 analyses.append(("op", ()))
-            elif cmd == ".dc" and len(toks) >= 5:
+            elif cmd == ".dc":
+                cards_of["dc"] = line
                 s1 = (toks[1].lower(), parse_val(toks[2], params), parse_val(toks[3], params), parse_val(toks[4], params))
                 if len(toks) >= 9:
                     s2 = (toks[5].lower(), parse_val(toks[6], params), parse_val(toks[7], params), parse_val(toks[8], params))
                     analyses.append(("dc", (*s1, *s2)))
                 else:
                     analyses.append(("dc", s1))
-            elif cmd == ".ac" and len(toks) >= 5:
+            elif cmd == ".ac":
                 analyses.append(("ac", (toks[1].lower(), int(round(parse_val(toks[2], params))), parse_val(toks[3], params), parse_val(toks[4], params))))
-            elif cmd == ".tran" and len(toks) >= 3:
+            elif cmd == ".tran":
                 rest = [t for t in toks[3:] if t.lower() != "uic"]
                 tran = dict(zip(("start", "max"), (parse_val(t, params) for t in rest)), uic=len(rest) < len(toks) - 3)
                 analyses.append(("tran", (parse_val(toks[1], params), parse_val(toks[2], params))))
-            elif cmd == ".noise" and len(toks) >= 7:
+            elif cmd == ".noise":
                 # .noise v(out) vin dec 30 10 100k
-                m_out = re.match(r"v\s*\(\s*([^)]+)\s*\)", toks[1], flags=re.I)
-                out_node = _norm_node(m_out.group(1)) if m_out else _norm_node(toks[1])
-                analyses.append(("noise", (out_node, toks[2].lower(), toks[3].lower(), int(round(parse_val(toks[4], params))), parse_val(toks[5], params), parse_val(toks[6], params))))
-            elif cmd == ".sens" and len(toks) >= 2:
-                m_out = re.match(r"v\s*\(\s*([^)]+)\s*\)", toks[1], flags=re.I)
-                out_node = _norm_node(m_out.group(1)) if m_out else _norm_node(toks[1])
-                analyses.append(("sens", (out_node,)))
+                cards_of["noise"] = line
+                named.append((line, _probed(toks[1])))
+                analyses.append(("noise", (_probed(toks[1]), toks[2].lower(), toks[3].lower(), int(round(parse_val(toks[4], params))), parse_val(toks[5], params), parse_val(toks[6], params))))
+            elif cmd == ".sens":
+                named.append((line, _probed(toks[1])))
+                analyses.append(("sens", (_probed(toks[1]),)))
+            elif cmd == ".mc":
+                left_out.append(".mc runs in viewer/spice.mjs only: this is the circuit without its spread")
+            elif cmd not in OUTPUT:
+                raise ValueError(f"Unsupported {cmd}: {line}")
+            if cmd in (".ac", ".noise") and analyses[-1][1][-4][:3] not in ("dec", "oct", "lin"):
+                raise ValueError(f"Unsupported kind of sweep {analyses[-1][1][-4]!r}: {line}")
+            if cmd in (".ac", ".noise") and not (analyses[-1][1][-3] >= 1 and 0.0 < analyses[-1][1][-2] <= analyses[-1][1][-1]):
+                raise ValueError(f"{cmd} needs a point or more, and frequencies above zero that rise: {line}")
         else:
             top_elem_lines.append(line)
 
-    expanded = _expand_subckts(top_elem_lines, subckts, models=models, everywhere=frozenset(everywhere))
-    elements = [_parse_elem_line(l, params, models) for l in expanded]
+    where.line = ""
+    if cur_sub is not None:
+        raise ValueError(f"Cannot parse .subckt {cur_sub[0]}: it needs an .ends")
+    expanded = _expand_subckts(top_elem_lines, subckts, models=models, everywhere=frozenset(everywhere), where=where)
+    elements, lines = [], {}
+    for where.line in expanded:
+        el = _parse_elem_line(where.line, params, models)
+        if el.name in lines:
+            raise ValueError(f"Unsupported: a second part is named {el.name}")
+        elements.append(el)
+        lines[el.name] = where.line
+    kinds, nodes = {el.name: el.kind for el in elements}, {"0", *(n for el in elements for n in el.nodes)}
+    for el in elements:
+        where.line = lines[el.name]
+        for ref in (el.ref, el.ref2) if el.kind == "K" else ():
+            if kinds.get(ref) != "L":
+                raise ValueError(f"Unknown inductor {ref}, which {el.name} couples")
+    for where.line, n in named:
+        if n not in nodes:
+            raise ValueError(f"Unknown node {n}: it is not in the circuit")
+        if n == "0" and where.line.split()[0].lower() in (".sens", ".noise"):
+            raise ValueError("Unsupported output v(0): ground has no noise and depends on nothing")
+    for kind, args in analyses:
+        where.line = cards_of.get(kind, "")
+        for src, step in zip(args[0::4], args[3::4]) if kind == "dc" else [(args[1], 1.0)] if kind == "noise" else []:
+            if kinds.get(src) not in (("V", "I", "R") if kind == "dc" else ("V", "I")) and (kind, src) != ("dc", "temp"):
+                raise ValueError(f"Unknown source {src} in .{kind}: it is not in the circuit")
+            if step == 0.0:
+                raise ValueError("Cannot parse .dc: its step is zero")
+        if kind == "tran":
+            for el in elements:
+                el.wave = el.wave and el.wave.complete(*args)
+    where.line = ""
     for name in dict.fromkeys(el.model for el in elements if el.model):
         if name in models:
             cards.check(name, *models[name])
@@ -607,7 +804,7 @@ def parse_deck(text: str) -> Deck:
     if not analyses:
         analyses.append(("op", ()))
     return Deck(title=title, elements=elements, models=models, analyses=analyses, params=params, ic=ic, options=options, optimize=optimize,
-                nodeset=nodeset, tran=tran, **{k: v + cards.ZERO_C for k, v in temps.items()})
+                nodeset=nodeset, tran=tran, left_out=left_out, **{k: v if k == "gmin" else v + cards.ZERO_C for k, v in {**temps, **temp_card}.items()})
 
 
 # ---- 3. Modified Nodal Analysis (MNA) Solver + Adjoint Sensitivity & Noise --------------------------------------
@@ -623,13 +820,15 @@ def _pnjlim(vnew: float, vold: float, vt: float, vcrit: float) -> float:
 
 def freq_grid(kind: str, pts: int, fstart: float, fstop: float) -> np.ndarray:
     """ngspice's .ac/.noise grid: DEC is respaced to land on fstop, OCT steps by exactly 2^(1/pts), LIN is even."""
+    if kind.startswith("lin"):
+        return np.linspace(fstart, fstop, max(1, pts))
+    if fstart == fstop:
+        return np.array([fstart])
     if kind.startswith("dec"):
         n = max(1, math.floor(pts * math.log10(fstop / fstart) + 1e-9))
         return fstart * (fstop / fstart) ** (np.arange(n + 1) / n)
-    if kind.startswith("oct"):
-        n = max(1, math.floor(pts * math.log2(fstop / fstart) + 1e-9))
-        return fstart * 2.0 ** (np.arange(n + 1) / pts)
-    return np.linspace(fstart, fstop, max(2, pts))
+    n = max(1, math.floor(pts * math.log2(fstop / fstart) + 1e-9))
+    return fstart * 2.0 ** (np.arange(n + 1) / pts)
 
 
 def highest_difference(ts: list[float], ys: list[np.ndarray]) -> np.ndarray:
@@ -680,9 +879,9 @@ def afloat(elements: list[Element]) -> set[str]:
 
 
 class MNACircuit:
-    def __init__(self, deck: Deck, gmin: float = GMIN_DEFAULT):
+    def __init__(self, deck: Deck, gmin: float | None = None):
         self.deck = deck = with_terminal_resistors(deck)
-        self.gmin = gmin
+        self.gmin = deck.gmin if gmin is None else gmin
         self.fns = device_fns()
         self.vt = cards.vt(deck.temp)
         self.cards: dict[tuple[str, str], Any] = {}     # what cards.py made of each element
@@ -860,10 +1059,18 @@ class MNACircuit:
         for _ in range(2 * len(self.closed) + 1):
             out = self._solve(x_init, t, dc_overrides, tran_ctx, held, max_iter)
             wants = {el.name: self._switch(el, out[0])[0] for el in self.deck.elements if el.kind == "S"}
-            if tran_ctx is not None or wants == self.closed:
+            if tran_ctx is not None:
+                return out
+            if wants == self.closed:
+                self.refuse_singular(out[0], t, None, held)
                 return out
             self.closed, x_init = wants, out[0]
         raise Drift("the switches find no state to rest in")
+
+    def refuse_singular(self, x: np.ndarray, t: float | None = None, tran_ctx: dict[str, Any] | None = None, held: dict[str, float] | None = None) -> None:
+        """Rounding makes up a solution to singular equations."""
+        if self.equations.singular(x, t, tran_ctx, held):
+            raise Drift(SINGULAR)
 
     def _solve(self, x_init: np.ndarray | None, t: float | None, dc_overrides: dict[str, float] | None, tran_ctx: dict[str, Any] | None,
                held: dict[str, float] | None, max_iter: int) -> tuple[np.ndarray, equations.State | None, float, int]:
@@ -917,6 +1124,8 @@ class MNACircuit:
                     self.shunt = 0.0
         x, state, kcl_err, it, ok = found
         if not ok:
+            if self.linear:                              # its Jacobian is the same everywhere
+                self.refuse_singular(np.ones(self.dim), t, tran_ctx, held)
             raise Drift(f"KCL failed to converge: {why or f'max residual = {kcl_err:.3e} A (limit {DRIFT:.1e} A)'}")
         return x, state, kcl_err, it
 
@@ -969,7 +1178,10 @@ class MNACircuit:
         at = lambda n: self.node_idx.get(n, -1)
         for el in self.deck.elements:
             if el.kind == "R":
-                si = 4.0 * BOLTZMANN_K * self._temp(el) / max(1e-15, self._value(el))
+                r = cards.ohms(self._value(el))
+                if r < 0.0:              # ngspice takes its noise off that of the others
+                    raise ValueError(f"Unsupported .noise with the negative resistor {el.name}: there is no noise model for one")
+                si = 4.0 * BOLTZMANN_K * self._temp(el) / r
                 noise_sources.append((at(el.nodes[0]), at(el.nodes[1]), si, 0.0, 1.0))
             elif el.kind == "D":
                 vd = self.v_node(x_op, el.nodes[0]) - self.v_node(x_op, el.nodes[1])
@@ -993,8 +1205,13 @@ class MNACircuit:
         onoise = np.zeros(len(freqs), dtype=np.float64)
         inoise = np.zeros(len(freqs), dtype=np.float64)
         b_vin = np.zeros(self.dim, dtype=np.complex128)
-        if vin_name in self.branch_idx:
+        vin = next(el for el in self.deck.elements if el.name == vin_name)
+        if vin.kind == "V":
             b_vin[self.branch_idx[vin_name]] = 1.0
+        else:                            # then the input noise is a current
+            for node, amps in zip(vin.nodes, (-1.0, 1.0)):
+                if at(node) >= 0:
+                    b_vin[at(node)] += amps
 
         for k, f_hz in enumerate(freqs):
             Y = J_dc.astype(np.complex128) + 1j * (2.0 * math.pi * float(f_hz)) * C_ac
@@ -1004,9 +1221,7 @@ class MNACircuit:
                 z_tr = (adj[n1] if n1 >= 0 else 0.0) - (adj[n2] if n2 >= 0 else 0.0)
                 sv += float(abs(z_tr) ** 2) * (white + a / float(f_hz) ** b)
             onoise[k] = math.sqrt(max(0.0, sv))
-            if vin_name in self.branch_idx:
-                gain = abs(np.linalg.solve(Y, b_vin)[out_i])
-                inoise[k] = onoise[k] / max(1e-30, float(gain))
+            inoise[k] = onoise[k] / max(1e-30, float(abs(np.linalg.solve(Y, b_vin)[out_i])))
 
         df = np.diff(freqs)
         v2_mid = 0.5 * (onoise[:-1] ** 2 + onoise[1:] ** 2)
@@ -1066,47 +1281,50 @@ class MNACircuit:
         return dict(kind="sens", out_node=out_node, v_out=float(x_op[out_i]), items=items, op=self.pack_point(x_op), worst_kcl=kcl_op)
 
     def run_dc(self, *args: Any) -> dict[str, Any]:
-        src1, start1, stop1, step1 = args[0], float(args[1]), float(args[2]), float(args[3])
-        n1 = int(math.floor(abs(stop1 - start1) / abs(step1) + 1e-9)) + 1
-        s1 = abs(step1) if stop1 >= start1 else -abs(step1)
-        sweep1 = np.array([start1 + i * s1 for i in range(n1)], dtype=np.float64)
+        """Sweep a source, a resistor or the temperature, and with eight arguments another one around it."""
+        def points(start: float, stop: float, step: float) -> np.ndarray:
+            n = int(math.floor(abs(stop - start) / abs(step) + 1e-9)) + 1
+            return start + np.arange(n) * math.copysign(step, stop - start)
 
-        if len(args) >= 8:
-            src2, start2, stop2, step2 = args[4], float(args[5]), float(args[6]), float(args[7])
-            n2 = int(math.floor(abs(stop2 - start2) / abs(step2) + 1e-9)) + 1
-            s2 = abs(step2) if stop2 >= start2 else -abs(step2)
-            sweep2 = np.array([start2 + j * s2 for j in range(n2)], dtype=np.float64)
-            curves = []
-            worst = 0.0
+        keys, worst = [*(f"v({n})" for n in self.nodes), *(f"i({el.name})" for el in self.branch_elems)], 0.0
+        places = [*(self.node_idx[n] for n in self.nodes), *(self.branch_idx[el.name] for el in self.branch_elems)]
+        temp, values = self.deck.temp, {el.name: el.val for el in self.deck.elements if el.kind == "R"}
+
+        def put(name: str, v: float, sources: dict[str, float]) -> None:
+            if name == "temp":
+                self.deck.temp = v + cards.ZERO_C
+                self.vt = cards.vt(self.deck.temp)
+            elif name in values:
+                self.elem_by_name[name].val = v
+            else:
+                sources[name] = v
+                return
+            self.reset()
+
+        def curve(sources: dict[str, float]) -> dict[str, np.ndarray]:
+            nonlocal worst
+            x, rows = None, []
+            for v in sweep:
+                put(args[0], float(v), sources)
+                x, _, kcl, _ = self.solve_nr(x_init=x, dc_overrides=sources)
+                worst = max(worst, kcl)
+                rows.append(x[places])
+            return dict(zip(keys, np.array(rows).T))
+
+        sweep, curves = points(*args[1:4]), []
+        try:
+            if len(args) < 8:
+                return dict(kind="dc", sweep=sweep, src=args[0], traces=curve({}), worst_kcl=worst)
+            sweep2 = points(*args[5:8])
             for v2 in sweep2:
-                tr: dict[str, list[float]] = {f"v({n})": [] for n in self.nodes}
-                for el in self.branch_elems:
-                    tr[f"i({el.name})"] = []
-                x_prev = None
-                for v1 in sweep1:
-                    x_prev, _, kcl, _ = self.solve_nr(x_init=x_prev, dc_overrides={src1: float(v1), src2: float(v2)})
-                    worst = max(worst, kcl)
-                    for n in self.nodes:
-                        tr[f"v({n})"].append(float(x_prev[self.node_idx[n]]))
-                    for el in self.branch_elems:
-                        tr[f"i({el.name})"].append(float(x_prev[self.branch_idx[el.name]]))
-                curves.append(dict(v2=float(v2), traces={k: np.asarray(val) for k, val in tr.items()}))
-            return dict(kind="dc2", src=src1, src2=src2, sweep=sweep1, sweep2=sweep2,
-                        curves=curves, traces=curves[-1]["traces"], worst_kcl=worst)
-
-        traces = {f"v({n})": [] for n in self.nodes}
-        for el in self.branch_elems:
-            traces[f"i({el.name})"] = []
-        x_prev, worst = None, 0.0
-        for val in sweep1:
-            x_prev, _, kcl, _ = self.solve_nr(x_init=x_prev, dc_overrides={src1: float(val)})
-            worst = max(worst, kcl)
-            for n in self.nodes:
-                traces[f"v({n})"].append(float(x_prev[self.node_idx[n]]))
-            for el in self.branch_elems:
-                traces[f"i({el.name})"].append(float(x_prev[self.branch_idx[el.name]]))
-        return dict(kind="dc", sweep=sweep1, src=src1,
-                    traces={k: np.asarray(v) for k, v in traces.items()}, worst_kcl=worst)
+                sources: dict[str, float] = {}
+                put(args[4], float(v2), sources)
+                curves.append(dict(v2=float(v2), traces=curve(sources)))
+        finally:
+            for name in {args[0], *args[4:5]} & {"temp", *values}:
+                put(name, temp - cards.ZERO_C if name == "temp" else values[name], {})
+        return dict(kind="dc2", src=args[0], src2=args[4], sweep=sweep, sweep2=sweep2,
+                    curves=curves, traces=curves[-1]["traces"], worst_kcl=worst)
 
     def _start_uic(self) -> tuple[np.ndarray, equations.State | None, float, int]:
         """The start of `.tran ... uic`: no operating point, only what .ic and the IC of capacitors and inductors say."""
@@ -1144,7 +1362,7 @@ class MNACircuit:
         gear = self.deck.options.get("method", "trap") == "gear"
         h_max = min(dt if fixed else max(dt, tstop / 50.0), self.deck.tran.get("max") or np.inf)
         # A circuit without charges has no truncation error to say how fast its sources are.
-        h_max = min([h_max, *(1.0 / (32.0 * el.wave.args[2]) for el in self.deck.elements if el.wave and el.wave.kind == "sin" and len(el.wave.args) > 2 and el.wave.args[2] > 0.0)])
+        h_max = min([h_max, *(1.0 / (32.0 * el.wave.fastest) for el in self.deck.elements if el.wave and el.wave.fastest > 0.0)])
 
         x, state, worst, _ = self._start_uic() if self.deck.tran.get("uic") else self.solve_nr(t=0.0, apply_ic=bool(self.deck.ic))
         switches = [el for el in self.deck.elements if el.kind == "S"]
@@ -1212,6 +1430,8 @@ class MNACircuit:
                         raise
                     rejected, h = rejected + 1, h_now / 8.0
                     continue
+                if steps == 0 and self.deck.tran.get("uic"):      # no operating point has been looked at
+                    self.refuse_singular(x_new, t_new, ctx)
                 q_new = st_new.q
 
                 # Largest error over its tolerance: charges by truncation, outputs by interpolation.
@@ -1292,9 +1512,12 @@ class MNACircuit:
                     worst_kcl=worst, steps=steps, rejected=rejected)
 
 
-def simulate(deck_or_text: Deck | str, gmin: float = GMIN_DEFAULT) -> dict[str, Any]:
+def simulate(deck_or_text: Deck | str, gmin: float | None = None) -> dict[str, Any]:
     deck = parse_deck(deck_or_text) if isinstance(deck_or_text, str) else deck_or_text
     results: dict[str, Any] = {}
+    if deck.left_out:
+        results["left_out"] = deck.left_out
+        warnings.warn("; ".join(deck.left_out), stacklevel=2)
     if deck.optimize:
         from optimize import optimize
         deck, results["optimize"] = optimize(deck)

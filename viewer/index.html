@@ -74,7 +74,8 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:cro
 .trig-badge.armed{border-color:#e4e4e7;color:#000;background:#f4f4f5;font-weight:700}
 #readout{position:absolute;top:30px;right:14px;background:rgba(3,3,4,.86);border:1px solid #242428;padding:7px 10px;font-size:11px;color:#bbb;pointer-events:none;white-space:pre;line-height:1.45;z-index:2;border-radius:3px}
 footer{display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-top:1px solid #181818;background:#020202;color:#777;font-size:10.5px;white-space:nowrap;overflow:hidden}
-@media (max-width:920px){main{grid-template-columns:1fr;grid-template-rows:46vh 1fr}#left{border-right:0;border-bottom:1px solid #1c1c1c}}
+@media (max-width:920px){main{grid-template-columns:1fr;grid-template-rows:46vh 1fr}#left{border-right:0;border-bottom:1px solid #1c1c1c}
+  #ledger.bad{position:fixed;left:0;right:0;bottom:0;z-index:20;padding:8px 12px;background:#000;border-top:1px solid #fff;white-space:normal;overflow-wrap:anywhere}}   /* the header scrolls it out of sight here */
 </style>
 <div id="app">
   <header>
@@ -834,6 +835,13 @@ function drawCurrentView() {
   if (scopeScaleReadout) scopeScaleReadout.style.display = viewMode === 'mc' ? 'none' : '';
   if (scopeTrigBadge) scopeTrigBadge.style.display = (viewMode === 'wave' && p.kind === 'tran') ? '' : 'none';
 
+  if ((p.kind === 'noise' || p.kind === 'sens') && viewMode !== 'sens') {     // no time or sweep to draw against
+    readoutEl.textContent = `The deck's last analysis is .${p.kind}.\nIts result is under NOISE & SENS.`;
+    if (scopeScaleReadout) scopeScaleReadout.textContent = '';
+    lastScopeGeom = null;
+    return;
+  }
+
   // ---- View 1: FFT Harmonic Spectrum ----
   if (viewMode === 'fft') {
     if (p.kind !== 'tran') {
@@ -936,7 +944,7 @@ function drawCurrentView() {
         g.fillText((it.norm >= 0 ? '+' : '') + fmtEng(it.norm, 'V'), midX + bw + (bw >= 0 ? 6 * dpr : -6 * dpr), y);
       });
     }
-    readoutEl.textContent = `Node v(${nz?.outNode || sn?.outNode || 'out'})\nIntegrated RMS Noise = ${fmtEng(nz?.integratedRmsV ?? 0, 'Vrms')}\nDC V(out) = ${fmtEng(sn?.vOut ?? 0, 'V')}`;
+    readoutEl.textContent = `Node v(${nz?.outNode || sn?.outNode || 'out'})\nIntegrated RMS Noise = ${nz ? fmtEng(nz.integratedRmsV, 'Vrms') : currentRes.autoNoise === null ? 'none: a resistor is negative' : 'none: the only node is ground'}\nDC V(out) = ${fmtEng(sn?.vOut ?? 0, 'V')}`;
     return;
   }
 
@@ -1007,7 +1015,7 @@ function drawCurrentView() {
     let yMin = Infinity, yMax = -Infinity;
     for (const c of p.curves) for (const raw of c.traces[sig]) { const v = signFlip * raw; yMin = Math.min(yMin, v); yMax = Math.max(yMax, v); }
     const my = 0.08 * (yMax - yMin || 1); yMin = Math.min(0, yMin - my * 0.2); yMax += my;
-    drawGrid(g, pad, pw, ph, xMin, xMax, yMin, yMax, 'V', isCur ? 'A' : 'V');
+    drawGrid(g, pad, pw, ph, xMin, xMax, yMin, yMax, sweptUnit(p.src), isCur ? 'A' : 'V');
 
     p.curves.forEach((c, ci) => {
       const lum = Math.round(125 + (130 * ci) / Math.max(1, p.curves.length - 1));
@@ -1023,7 +1031,7 @@ function drawCurrentView() {
       g.stroke();
       const yEnd = pad.t + ((yMax - signFlip * arr[xs.length - 1]) / (yMax - yMin)) * ph;
       g.fillStyle = '#ccc'; g.textAlign = 'right'; g.textBaseline = 'bottom';
-      g.fillText(`${p.src2}=${fmtEng(c.v2, 'V')}`, pad.l + pw - 6 * dpr, yEnd - 3 * dpr);
+      g.fillText(`${p.src2}=${fmtEng(c.v2, sweptUnit(p.src2))}`, pad.l + pw - 6 * dpr, yEnd - 3 * dpr);
     });
     readoutEl.textContent = `Curve Tracer: ${isCur ? '-' + sig : sig}\nSweep 1: ${p.src}\nSweep 2: ${p.src2} (${p.curves.length} steps)`;
     return;
@@ -1036,7 +1044,7 @@ function drawCurrentView() {
 
   // .tran or 1D .dc (Calibrated 10×8 CRT Oscilloscope Timebase, 1-2-5 Volts/Div, Edge Trigger & Phosphor Sweep)
   const xs = p.kind === 'tran' ? p.time : p.sweep;
-  const xUnit = p.kind === 'tran' ? 's' : 'V';
+  const xUnit = p.kind === 'tran' ? 's' : sweptUnit(p.src);
   const xFull0 = xs[0], xFull1 = xs[xs.length - 1];
   const allNames = Object.keys(p.traces).filter(n => /^[vd]\(/.test(n));
   const names = allNames.filter(n => !hiddenSigs.has(n));
@@ -1204,7 +1212,7 @@ function drawCurrentView() {
     g.strokeStyle = 'rgba(255,255,255,0.22)'; g.lineWidth = 1;
     g.beginPath(); g.moveTo(cx, pad.t); g.lineTo(cx, h - pad.b); g.stroke();
   }
-  const head = p.kind === 'tran' ? `t = ${fmtEng(xs[kHov], 's')}` : `${p.src} = ${fmtEng(xs[kHov], 'V')}`;
+  const head = p.kind === 'tran' ? `t = ${fmtEng(xs[kHov], 's')}` : `${p.src} = ${fmtEng(xs[kHov], xUnit)}`;
   readoutEl.textContent = [head, ...names.map(n => `${n}: ${fmtEng(p.traces[n][kHov], 'V')}`), ...cLines].join('\n');
 }
 
@@ -1285,15 +1293,20 @@ function show(deck) {
     renderOpAndDevices();
     refreshSchematic();
     updateMeasurements();
+    ledgerEl.classList.remove('bad');
     ledgerEl.innerHTML = `sel/devices.sel · max |KCL|: <b>${(p.worstKcl ?? 0).toExponential(2)} A</b> · ${ms.toFixed(1)} ms${p.digital ? ` · ${fmtEng(p.digital.clk, 'Hz')} Verilog${p.digital.mapped ? `, ${p.digital.mapped.luts} LUT4` : ''}` : ''}`;
     if (mcAgain) setViewMode('mc'); else drawCurrentView();
     return true;
   } catch (err) {
+    ledgerEl.classList.add('bad');
     ledgerEl.innerHTML = '<b style="color:#fff">ERROR:</b> ';
     ledgerEl.append(err.message);                          // it quotes the deck, which a link may have brought: text, never markup
     return false;
   }
 }
+
+// What .dc sweeps, by its name.
+const sweptUnit = src => (src === 'temp' ? '°C' : {R: 'Ω', I: 'A'}[src[0].toUpperCase()] ?? 'V');
 
 // ---- WebGPU 2,048-circuit Monte Carlo Phosphor Cloud ------------------------------------------------------------
 function stopMC() {
