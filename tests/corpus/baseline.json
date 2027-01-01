@@ -32,8 +32,8 @@
   "browser": "ok"
  },
  "buck-converter/buck-open-loop": {
-  "python": "refused",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "circuit-lab/bjt-ce-amp": {
   "python": "ok",
@@ -60,8 +60,8 @@
   "browser": "refused"
  },
  "learning-ngspice/01-dac-adc-sample-hold": {
-  "python": "refused",
-  "browser": "refused"
+  "python": "wrong",
+  "browser": "wrong"
  },
  "learning-ngspice/01-sallen-key-passa-baixa-passa-alta": {
   "python": "ok",
@@ -92,12 +92,12 @@
   "browser": "ok"
  },
  "lt3010-supply/p5v-op": {
-  "python": "refused",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "lt3010-supply/p5v-psrr": {
-  "python": "refused",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "mic-amp/tb-mic-amp-1pole": {
   "python": "ok",
@@ -112,8 +112,8 @@
   "browser": "ok"
  },
  "mirch/nested": {
-  "python": "refused",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "mirch/nodeset": {
   "python": "ok",
@@ -140,16 +140,16 @@
   "browser": "ok"
  },
  "ngspice-lib/test-hysteresis": {
-  "python": "refused",
-  "browser": "refused"
+  "python": "unsolved",
+  "browser": "unsolved"
  },
  "ngspice-lib/test-imosfet": {
-  "python": "refused",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "ngspice-lib/test-pid-transient": {
-  "python": "refused",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "ngspice-lib/test-wattmeter": {
   "python": "ok",
@@ -332,16 +332,16 @@
   "browser": "ok"
  },
  "spicesharp/tube-300b-set-hifi-amplifier": {
-  "python": "refused",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "spicesharp/tube-guitar-overdrive-preamp": {
-  "python": "refused",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "spicesharp/tube-riaa-phono-preamp": {
-  "python": "refused",
-  "browser": "refused"
+  "python": "ok",
+  "browser": "ok"
  },
  "uqspice/emi-filter": {
   "python": "ok",

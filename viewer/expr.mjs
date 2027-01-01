@@ -3,12 +3,14 @@
 //   const e = parse('min(max(v(in), -12), 12)', params);
 //   const [value, slopes] = evaluate(e, (kind, name) => ..., time);    // slopes: Map of 'v:node' or 'i:source' to d value
 //
-// src/expr.py is the same in Python. Functions, grouping (2^3^2 is 64) and x/0 are ngspice's.
+// And of {expressions} and .param, whose names and numbers are known before anything runs: number('2 * r + 1k', params).
+// src/expr.py is the same in Python. Functions, grouping (2^3^2 is 64) and corner cases are ngspice's, which differ between the two.
 const TOKEN = /\s*(?:((?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)([a-z]*)|([a-z_][\w.#]*)|(\*\*|&&|\|\||[<>=!]=|<>|[-+*/^()<>?:,!]))/y;
 export const PROBE = '([vi])\\s*\\(\\s*([^\\s,()]+)\\s*(?:,\\s*([^\\s,()]+)\\s*)?\\)';
 const PROBE_AT = new RegExp(`\\s*${PROBE}`, 'y');
 const SUFFIX = [['meg', 1e6], ['mil', 25.4e-6], ['t', 1e12], ['g', 1e9], ['k', 1e3], ['m', 1e-3], ['u', 1e-6], ['n', 1e-9], ['p', 1e-12], ['f', 1e-15]];
 const BINARY = [['||'], ['&&'], ['==', '!=', '<>'], ['<', '>', '<=', '>='], ['+', '-'], ['*', '/']];
+const FLAT = [...BINARY.slice(0, 2), BINARY.slice(2, 4).flat(), ...BINARY.slice(4)];       // ngspice has all comparisons on one level in {braces}: {2==1<3} is 1, and 0 in a B source
 const exp = x => Math.exp(Math.min(x, 700));
 // Each function of one argument with its derivative.
 const FN1 = {
@@ -16,12 +18,29 @@ const FN1 = {
   ln: [Math.log, x => 1 / x], log: [Math.log, x => 1 / x], log10: [Math.log10, x => 1 / (x * Math.LN10)],
   sin: [Math.sin, Math.cos], cos: [Math.cos, x => -Math.sin(x)], tan: [Math.tan, x => 1 + Math.tan(x) ** 2], atan: [Math.atan, x => 1 / (1 + x * x)],
   sinh: [Math.sinh, Math.cosh], cosh: [Math.cosh, Math.sinh], tanh: [Math.tanh, x => 1 - Math.tanh(x) ** 2],
+  asin: [Math.asin, x => 1 / Math.sqrt(1 - x * x)], acos: [Math.acos, x => -1 / Math.sqrt(1 - x * x)], asinh: [Math.asinh, x => 1 / Math.sqrt(1 + x * x)],
+  acosh: [Math.acosh, x => 1 / Math.sqrt(x * x - 1)], atanh: [Math.atanh, x => 1 / (1 - x * x)], floor: [Math.floor, () => 0], ceil: [Math.ceil, () => 0],
+  nint: [x => { const r = Math.round(x); return Math.abs(x % 1) === 0.5 && r % 2 ? r - 1 : r; }, () => 0],                 // a half goes to the even one
   sgn: [Math.sign, () => 0], u: [x => 0.5 + 0.5 * Math.sign(x), () => 0], uramp: [x => Math.max(0, x), x => +(x > 0)],
 };
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
-export function parse(text, params = {}) {
-  const s = text.trim().toLowerCase(), toks = [];
+// What only an {expression} has.
+const CONSTANT = {int: [Math.trunc, () => 0], sqr: [x => x * x, x => 2 * x], arctan: FN1.atan};
+
+// The value of an {expression} or of a .param.
+export function number(text, params = {}) {
+  const read = (kind, name) => { throw new Error(`Unsupported: '${text}' reads ${kind}(${name}), but a parameter is one number`); };
+  try { return evaluate(parse(text, params, true), read, 0)[0]; } catch (e) {
+    if (!(e instanceof RangeError)) throw e;
+    throw new Error(`Cannot parse '${text}': ${e.message.replace(' in a B source', '')} has no value`);
+  }
+}
+
+// names is an object, or a function that gives a parameter's value or undefined.
+export function parse(text, names = {}, constant = false) {
+  const s = text.replace(/'([^']*)'/g, '($1)').replaceAll('{', '(').replaceAll('}', ')').trim().toLowerCase(), toks = [];
+  const lookup = typeof names === 'function' ? names : k => (own(names, k) ? Number(names[k]) : undefined);
   for (let at = 0; at < s.length;) {
     PROBE_AT.lastIndex = TOKEN.lastIndex = at;
     let m = PROBE_AT.exec(s);
@@ -43,14 +62,16 @@ export function parse(text, params = {}) {
     need(':');
     return {op: '?', args: [c, a, ternary()]};
   };
+  const levels = constant ? FLAT : BINARY;
   const binary = level => {
-    if (level === BINARY.length) return unary();
+    if (level === levels.length) return unary();
     let left = binary(level + 1);
-    for (let op; (op = take(...BINARY[level]));) left = {op, args: [left, binary(level + 1)]};
+    for (let op; (op = take(...levels[level]));) left = {op: op === '/' && constant ? 'div' : op, args: [left, binary(level + 1)]};
     return left;
   };
   const unary = () => (take('-') ? {op: 'neg', args: [unary()]} : take('!') ? {op: '!', args: [unary()]} : take('+') ? unary() : power());
-  const power = () => { let left = atom(); while (take('^', '**')) left = {op: '^', args: [left, exponent()]}; return left; };
+  const power = () => { let left = atom(); while (take('^', '**')) left = {op: '^', args: [constant ? {op: 'abs', args: [left]} : left, exponent()]};       // {(-2)^3} is 8 in ngspice
+    return left; };
   const exponent = () => (take('-') ? {op: 'neg', args: [exponent()]} : atom());
   const atom = () => {
     const [kind, v] = toks[pos];
@@ -59,15 +80,21 @@ export function parse(text, params = {}) {
     if (kind !== 'name') throw new Error(`Cannot parse the expression '${text}': it is incomplete`);
     pos++;
     if (!take('(')) {
-      if (v === 'time') return {op: 'time'};
-      if (own(params, v)) return Number(params[v]);
+      if (v === 'time' && !constant) return {op: 'time'};
+      const known = lookup(v);
+      if (known !== undefined) return known;
       if (v === 'pi' || v === 'e') return v === 'pi' ? Math.PI : Math.E;
       throw new Error(`Unknown name '${v}' in the expression '${text}'`);
     }
     const args = [ternary()];
     while (take(',')) args.push(ternary());
     need(')');
-    if (((v === 'min' || v === 'max') && args.length === 2) || (own(FN1, v) && args.length === 1)) return {op: v, args};
+    if (((v === 'min' || v === 'max') && args.length === 2) || ((own(FN1, v) || (constant && own(CONSTANT, v))) && args.length === 1)) return {op: v, args};
+    if (v === 'ternary_fcn' && args.length === 3) return {op: '?', args};
+    if (v === 'pwr' && args.length === 2) {
+      const size = {op: '^', args: [{op: 'abs', args: [args[0]]}, args[1]]};
+      return constant ? size : {op: '*', args: [{op: 'sgn', args: [args[0]]}, size]};
+    }
     if (v === 'pow' && args.length === 2) return {op: '^', args};
     throw new Error(`Unsupported function ${v}() with ${args.length} arguments in the expression '${text}'`);
   };
@@ -101,8 +128,8 @@ export function evaluate(e, read, time) {
   if (op === 'neg') return [-x, mix(-1, dx, 0, NONE)];
   if (op === '!') return [+(x === 0), NONE];
   const real = (v, what) => { if (!Number.isFinite(v)) throw new RangeError(`${what} in a B source`); return v; };
-  if (own(FN1, op)) {
-    const [f, slope] = FN1[op], y = real(f(x), `${op}(${x})`);
+  if (own(FN1, op) || own(CONSTANT, op)) {
+    const [f, slope] = FN1[op] ?? CONSTANT[op], y = real(f(x), `${op}(${x})`);
     return [y, dx.size ? mix(real(slope(x), `slope of ${op}(${x})`), dx, 0, NONE) : NONE];
   }
   const [y0, dy] = evaluate(args[1], read, time);
@@ -121,6 +148,7 @@ export function evaluate(e, read, time) {
     case '+': [v, a, b] = [x + y, 1, 1]; break;
     case '-': [v, a, b] = [x - y, 1, -1]; break;
     case '*': [v, a, b] = [x * y, y, x]; break;
+    case 'div': [v, a, b] = [x / y, 0, 0]; break;
     case '/': y = y || 1e-32; [v, a, b] = [x / y, 1 / y, -x / (y * y)]; break;
     default:                                              // a negative base has no real power in general: ngspice then raises its magnitude
       v = Number.isInteger(y) ? x ** y : Math.abs(x) ** y;

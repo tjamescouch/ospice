@@ -18,6 +18,7 @@ import math
 import pathlib
 import re
 import warnings
+from collections import ChainMap
 from typing import Any, NamedTuple
 
 import jax
@@ -34,6 +35,7 @@ from models import BOLTZMANN_K, EPS_OX, Q_ELEM
 jax.config.update("jax_cpu_enable_async_dispatch", False)
 HERE = pathlib.Path(__file__).resolve().parent.parent
 DRIFT = 1e-5        # worst allowed nodal KCL imbalance (amperes)
+STALE = 3           # Newton steps in a row that are no smaller than one before them: the rest is rounding
 TEMP_K = 300.15      # SPICE's default 27 C, for junctions and noise alike
 VT_NOM = BOLTZMANN_K * TEMP_K / Q_ELEM
 # Functions of the same arguments that are always wanted together, compiled as one so they share work.
@@ -414,13 +416,79 @@ LEAST = {"R": 4, "C": 4, "L": 4, "K": 4, "V": 3, "I": 3, "D": 3, "J": 4, "M": 5,
 
 
 class Line(str):
-    """A card, and the number of its first line in the deck."""
+    """A card, the number of its first line in the deck, and the parameters it sees if it came from a subcircuit."""
     at = 0
+    params: dict[str, float] | None = None
 
-    def like(self, text: str) -> "Line":
+    def like(self, text: str, params: dict[str, float] | None = None) -> "Line":
         out = Line(text)
-        out.at = self.at
+        out.at, out.params = self.at, self.params if params is None else params
         return out
+
+
+NAMED = re.compile(r"([A-Za-z_]\w*)\s*=(?!=)")
+
+
+def _given(text: str, line: str) -> dict[str, str]:
+    """The settings in "a=1 b = a*2 c={a + b}"."""
+    text = re.sub(r"^\s*params\s*:", "", text, flags=re.I)
+    found = [m for m in NAMED.finditer(text) if m.start() == 0 or text[m.start() - 1] in " \t,"]
+    out = {m[1].lower(): text[m.end():n.start() if n else None].strip(" \t,") for m, n in zip(found, [*found[1:], None])}
+    if text[:found[0].start() if found else None].strip(" \t,") or not all(out.values()):
+        raise ValueError(f"Cannot parse the parameters: {line}")
+    for k, v in out.items():
+        if re.search(r"\s", re.sub(r"\{.*\}|'[^']*'", "", v)):       # ngspice would stop at the space and drop the rest
+            raise ValueError(f"Cannot parse {k}={v}: an expression with spaces needs {{brackets}}")
+    return out
+
+
+def _resolve(given: dict[str, str], outer: dict[str, float]) -> dict[str, float]:
+    """Parameters worked out from each other, in whatever order they stand, and from those outside."""
+    done, busy = dict(outer), []
+
+    class Names(dict):
+        def __contains__(self, k: object) -> bool:
+            return k in given or k in outer
+
+        def __getitem__(self, k: str) -> float:
+            if k in given and k not in seen:
+                if k in busy:
+                    raise ValueError(f"Cannot parse .param {k}: it depends on itself")
+                busy.append(k)
+                done[k] = expr.number(given[k], names)
+                busy.pop()
+                seen.add(k)
+            return done[k]
+
+    seen: set[str] = set()
+    names = Names()
+    for k in given:
+        names[k]
+    return done
+
+
+def _fill(line: str, params: dict[str, float]) -> str:
+    """The line with a number in place of each {expression} and 'expression'. What a B source computes is left to it."""
+    if re.match(r"\S+\s+\S+\s+\S+\s+(?:[vi]|value)\s*=", line, flags=re.I) and line[0].upper() in "BEGFH":
+        return line
+    out, at = "", 0
+    while m := re.search("[{']", line[at:]):
+        start, depth, end = at + m.start(), 0, at + m.start()
+        if line[start] == "'":
+            end = line.find("'", start + 1)
+        else:
+            while end < len(line):
+                depth += {"{": 1, "}": -1}.get(line[end], 0)
+                if depth == 0:
+                    break
+                end += 1
+        if not start < end < len(line):
+            raise ValueError(f"Cannot parse an expression that does not close: {line}")
+        out += line[at:start] + repr(expr.number(line[start + 1:end], params))
+        at = end + 1
+        if at < len(line) and (line[at].isalnum() or line[at] in "{'"):       # {r}k is no number
+            raise ValueError(f"Cannot parse {line[start:end + 2]!r}: {line}")
+    return out + line[at:]
 
 
 class _Where:
@@ -508,10 +576,7 @@ def _parse_elem_line(line: str, params: dict[str, float], models: dict[str, Any]
         m = re.match(r"([vi])\s*=\s*(.+)$", line.split(None, 3)[3].strip(), flags=re.I)
         if not m:
             raise ValueError(f"A B source needs v=<expression> or i=<expression>: {line}")
-        text = m.group(2).strip()
-        if text[0] in "{'" and text[-1] in "}'":
-            text = text[1:-1]
-        e = expr.parse(text, params)
+        e = expr.parse(m.group(2), params)
         return Element("B", name, nodes(2), ref=m.group(1).lower(), expr=e)
     if lead in ("S", "W"):
         n = 4 if lead == "S" else 2
@@ -523,43 +588,79 @@ def _parse_elem_line(line: str, params: dict[str, float], models: dict[str, Any]
     raise ValueError(f"Unsupported SPICE element line: {line}")
 
 
+class Subckt(NamedTuple):
+    ports: list[str]
+    body: list[str]
+    has: dict[str, str]                         # its parameters, as they are written
+    inside: "ChainMap[str, Subckt]"             # the subcircuits its body sees: its own, then those around its definition
+    lines: list[str]                            # all it was defined by, those of its own subcircuits too
+
+
 def _expand_subckts(
     lines: list[str],
-    subckts: dict[str, tuple[list[str], list[str]]],
+    subckts: "ChainMap[str, Subckt]",
     prefix: str = "",
     node_map: dict[str, str] | None = None,
     models: dict[str, Any] | None = None,
     everywhere: frozenset[str] = frozenset(),
     where: _Where | None = None,
+    scope: dict[str, float] | None = None,
+    local: dict[str, str] | None = None,
+    add_model: Any = None,
 ) -> list[str]:
+    """Element lines without subcircuits. In one, scope is its parameters and local its own models by their name in the deck."""
     out: list[str] = []
+    scope, local = scope or {}, dict(local or {})
+    models = models if models is not None else {}
     nmap = {n: n for n in everywhere} | (node_map or {})     # .global nodes have one name throughout
     map_n = lambda raw: "0" if _norm_node(raw) == "0" else nmap.get(_norm_node(raw), f"{prefix}{_norm_node(raw)}" if prefix else _norm_node(raw))
     map_el = lambda raw: f"{raw[0]}{prefix}{raw[1:].lower()}" if prefix else raw.lower()
 
     for line in lines:
+        if line.lower().startswith(".model"):
+            if where is not None:
+                where.line = line
+            name, own = add_model(line, scope, prefix)
+            local[name] = own
+    known = {**models, **local}
+    for line in lines:
         lead = line[0].upper()
         if where is not None:
             where.line = line
-        whole, line = line, _behavioural(line)
-        lead = "B" if line is not whole else lead
+        if lead == "." and line.lower().startswith(".model"):
+            continue
+        whole = line
+        if lead != "X":
+            line = _fill(line, scope)
+            line, was = _behavioural(line), line
+            lead = "B" if line is not was else lead
         toks = _split(line)
         if len(toks) < LEAST.get(lead, 0):
             raise ValueError(f"Cannot parse an incomplete element line: {whole}")
         made: str
         if lead == "X":
             inst = toks[0][1:].lower()
-            pos = [t for t in toks[1:] if "=" not in t]
+            tail = re.search(r"\s(?:params\s*:|[A-Za-z_]\w*\s*=)", line, flags=re.I)
+            pos = line[:tail.start() if tail else None].split()[1:]
+            if len(pos) < 1:
+                raise ValueError(f"Cannot parse an incomplete element line: {whole}")
             sub_name = pos[-1].lower()
             actual_nodes = pos[:-1]
             if sub_name not in subckts:
                 raise ValueError(f"Unknown .subckt {sub_name!r} in {line!r}")
-            ports, body = subckts[sub_name]
+            ports, body, has, inside, _ = subckts[sub_name]
+            gives = {k: expr.number(v, scope) for k, v in _given(line[tail.start():], line).items()} if tail else {}
+            for k in gives:
+                if k not in has:
+                    raise ValueError(f"Unknown parameter {k}: .subckt {sub_name} has none of that name")
+            cards_in = [b for b in body if b.lower().startswith(".param")]
+            within = {k: v for b in cards_in for k, v in _given(b.split(None, 1)[1] if " " in b else "", b).items()}
+            inner = _resolve({**has, **within, **{k: repr(v) for k, v in gives.items()}}, scope)
             if len(actual_nodes) != len(ports):
                 raise ValueError(f"Subckt {sub_name} expects {len(ports)} ports, got {len(actual_nodes)}")
             child_map = {p: map_n(a) for p, a in zip(ports, actual_nodes)}
             child_pref = f"{prefix}{inst}_"
-            out.extend(_expand_subckts(body, subckts, prefix=child_pref, node_map=child_map, models=models, everywhere=everywhere, where=where))
+            out.extend(_expand_subckts([b for b in body if b not in cards_in], inside, prefix=child_pref, node_map=child_map, models=models, everywhere=everywhere, where=where, scope=inner, local=local, add_model=add_model))
             continue
         else:
             # Rewrite element name, node tokens, and inductor/vsource references
@@ -570,13 +671,17 @@ def _expand_subckts(
                 rest = line.split(None, 3)[3] if len(toks) > 3 else "0"
                 made = f"{ename} {map_n(toks[1])} {map_n(toks[2])} {rest}"
             elif lead == "D":
+                toks[3:4] = [local.get(t.lower(), t) for t in toks[3:4]]
                 made = f"{ename} {map_n(toks[1])} {map_n(toks[2])} {' '.join(toks[3:])}"
             elif lead in ("Q", "J", "M"):
-                n = _model_at(toks, lead, models or {}) if lead in "QM" and len(toks) > 4 else 4
+                n = _model_at(toks, lead, known) if lead in "QM" and len(toks) > 4 else 4
+                toks[n:n + 1] = [local.get(t.lower(), t) for t in toks[n:n + 1]]
                 made = " ".join([ename, *map(map_n, toks[1:n]), *toks[n:]])
             elif lead == "S":
+                toks[5] = local.get(toks[5].lower(), toks[5])
                 made = " ".join([ename, *map(map_n, toks[1:5]), *toks[5:]])
             elif lead == "W":
+                toks[4] = local.get(toks[4].lower(), toks[4])
                 made = " ".join([ename, *map(map_n, toks[1:3]), map_el(toks[3]), *toks[4:]])
             elif lead == "B":
                 own = lambda m: f"{m[1]}({','.join((map_n if m[1] in 'vV' else map_el)(n) for n in m.groups()[1:] if n)})"
@@ -589,7 +694,7 @@ def _expand_subckts(
                 made = f"{ename} {map_el(toks[1])} {map_el(toks[2])} {' '.join(toks[3:])}"
             else:
                 raise ValueError(f"Unsupported SPICE element line: {line}")
-        out.append(whole.like(made) if isinstance(whole, Line) else made)
+        out.append(whole.like(made, scope if prefix else None) if isinstance(whole, Line) else made)
     return out
 
 
@@ -625,6 +730,10 @@ def _parse_deck(text: str, where: _Where) -> Deck:
         line = re.split(r"[;$]", raw, maxsplit=1)[0].strip()
         if not line or line.startswith("*"):
             continue
+        # A .model whose brackets are still open goes on without a +.
+        open_ = joined and joined[-1].lower().startswith(".model") and joined[-1].count("(") > joined[-1].count(")") and re.match(r"\)|[A-Za-z_]\w*\s*=", line)
+        if open_:
+            line = f"+{line}"
         if line.startswith("+") and joined:
             joined[-1] = joined[-1].like(f"{joined[-1]} {line[1:].strip()}")
         else:
@@ -643,7 +752,9 @@ def _parse_deck(text: str, where: _Where) -> Deck:
     tran: dict[str, Any] = {}
     everywhere: set[str] = set()
 
-    def add_model(line: str) -> None:
+    def add_model(line: str, scope: dict[str, float], prefix: str = "") -> tuple[str, str]:
+        """Its name in the deck and its own: a subcircuit's model has the instance before it if there is another of that name."""
+        line = _fill(line, scope)
         m = re.match(r"\.model\s+(\S+)\s+([A-Za-z0-9_]+)(.*)$", line, flags=re.I)
         if not m:
             raise ValueError(f"Cannot parse the model: {line}")
@@ -652,56 +763,73 @@ def _parse_deck(text: str, where: _Where) -> Deck:
         left = re.sub(r"[A-Za-z_]\w*\s*=\s*[^\s,()]+|[\s,()]+", " ", m.group(3)).split()
         if left and mtype in cards.KINDS:
             raise ValueError(f"Cannot parse {left[0]!r} in the model: {line}")
-        mpars = cards.card(mtype, {k.lower(): v for k, v in given}, lambda v: parse_val(v, params))
-        if models.setdefault(name, (mtype, mpars)) != (mtype, mpars):
+        mpars = cards.card(mtype, {k.lower(): v for k, v in given}, lambda v: parse_val(v, scope))
+        own = name if models.get(name, (mtype, mpars)) == (mtype, mpars) else prefix + name
+        if models.setdefault(own, (mtype, mpars)) != (mtype, mpars):
             raise ValueError(f"Unsupported: .model {name} is given twice, differently")
+        return name, own
 
-    subckts: dict[str, tuple[list[str], list[str]]] = {}
+    subckts: ChainMap[str, Subckt] = ChainMap()
     top_elem_lines: list[str] = []
     optimize: tuple[list[Any], list[Any]] | None = None
 
-    cur_sub: tuple[str, list[str], list[str]] | None = None
     cards_of: dict[str, Line] = {}       # where each analysis and each named node stands, to complain about later
     named: list[tuple[Line, str]] = []
+    opened: list[tuple[str, Subckt]] = []       # the .subckt cards not yet closed, one in another
+    outside: list[Line] = []             # the lines in none
     ended = False
     for line in joined:
         where.line = line
         if ended:
             raise ValueError(f"Unsupported after .end: {line}")
-        if line.lower().startswith(".subckt"):
-            toks = line.split()
-            sname = toks[1].lower()
-            ports = [_norm_node(p) for p in toks[2:] if "=" not in p]
-            cur_sub = (sname, ports, [])
-            continue
-        if line.lower().startswith(".ends"):
-            if cur_sub is not None:
-                subckts[cur_sub[0]] = (cur_sub[1], cur_sub[2])
-                cur_sub = None
-            continue
-        if cur_sub is not None:
-            if line.lower().startswith(".model"):
-                add_model(line)
-            else:
-                cur_sub[2].append(line)
-            continue
-
+        word = line.split()[0].lower()
+        for _, around in opened:
+            around.lines.append(str(line))
+        if word == ".subckt":
+            tail = re.search(r"\s(?:params\s*:|[A-Za-z_]\w*\s*=)", line, flags=re.I)
+            toks = line[:tail.start() if tail else None].split()
+            if len(toks) < 2:
+                raise ValueError(f"Cannot parse .subckt without a name: {line}")
+            around = opened[-1][1].inside if opened else subckts
+            opened.append((toks[1].lower(), Subckt([_norm_node(p) for p in toks[2:]], [], _given(line[tail.start():], line) if tail else {}, around.new_child(), [])))
+        elif word == ".ends":
+            if not opened:
+                raise ValueError("Cannot parse .ends: no .subckt is open")
+            name, made = opened.pop()
+            here = (opened[-1][1].inside if opened else subckts).maps[0]
+            if (was := here.setdefault(name, made)) is not made and (was.ports, was.has, was.lines) != (made.ports, made.has, made.lines):
+                raise ValueError(f"Unsupported: .subckt {name} is given twice, differently")
+        elif opened:
+            opened[-1][1].body.append(line)
+        elif word == ".end":
+            ended = True
+        else:
+            outside.append(line)
+    if opened:
+        raise ValueError(f"Cannot parse .subckt {opened[-1][0]}: it needs an .ends")
+    given: dict[str, str] = {}
+    for where.line in outside:
+        if where.line.split()[0].lower() == ".param":
+            given.update(_given(where.line[6:], where.line))
+    where.line = ""
+    params.update(_resolve(given, {}))
+    for line in outside:
+        where.line = line
         if line.startswith("."):
+            cmd = line.split()[0].lower()
+            if cmd in (".param", ".model"):
+                if cmd == ".model":
+                    add_model(line, params)
+                continue
+            line = line.like(_fill(line, params))
             toks = line.split()
-            cmd = toks[0].lower()
             if cmd in TAKES:
                 words = [t for t in toks[1:] if cmd != ".tran" or t.lower() != "uic"]
                 if len(words) not in TAKES[cmd]:
                     raise ValueError(f"Cannot parse {cmd} with {len(words)} values: {line}")
                 if cmd != ".op" and any(kind == cmd[1:] for kind, _ in analyses):
                     raise ValueError(f"Unsupported: a second {cmd}: {line}")
-            if cmd == ".end":
-                ended = True
-                continue
-            if cmd == ".param":
-                for kv in re.findall(r"([A-Za-z_]\w*)\s*=\s*([^\s]+)", line[6:]):
-                    params[kv[0].lower()] = parse_val(kv[1], params)
-            elif cmd in (".option", ".options"):
+            if cmd in (".option", ".options"):
                 for k, v in re.findall(r"([^\s=,]+)(?:\s*=\s*([^\s,]+))?", line.split(None, 1)[1] if len(toks) > 1 else ""):
                     k, v = k.lower(), v.lower()
                     if k in ("temp", "tnom", "gmin"):
@@ -722,8 +850,6 @@ def _parse_deck(text: str, where: _Where) -> Deck:
                 temp_card["temp"] = parse_val(toks[1], params)
             elif cmd == ".global":
                 everywhere.update(map(_norm_node, toks[1:]))
-            elif cmd == ".model":
-                add_model(line)
             elif cmd in (".optimize", ".optimise"):
                 from optimize import parse
                 parts, targets = parse(line, params)
@@ -764,12 +890,10 @@ def _parse_deck(text: str, where: _Where) -> Deck:
             top_elem_lines.append(line)
 
     where.line = ""
-    if cur_sub is not None:
-        raise ValueError(f"Cannot parse .subckt {cur_sub[0]}: it needs an .ends")
-    expanded = _expand_subckts(top_elem_lines, subckts, models=models, everywhere=frozenset(everywhere), where=where)
+    expanded = _expand_subckts(top_elem_lines, subckts, models=models, everywhere=frozenset(everywhere), where=where, scope=params, add_model=add_model)
     elements, lines = [], {}
     for where.line in expanded:
-        el = _parse_elem_line(where.line, params, models)
+        el = _parse_elem_line(where.line, params if where.line.params is None else where.line.params, models)
         if el.name in lines:
             raise ValueError(f"Unsupported: a second part is named {el.name}")
         elements.append(el)
@@ -1078,7 +1202,7 @@ class MNACircuit:
 
         def newton(x: np.ndarray, iters: int, **src: Any) -> tuple[np.ndarray, equations.State | None, float, int, bool]:
             nonlocal why
-            state, kcl_err, step, drive = None, 0.0, np.inf, eq.drive(**src)
+            state, kcl_err, size, drive = None, 0.0, np.inf, eq.drive(**src)
             for it in range(1, iters + 1):
                 try:
                     f, J, state = eq.evaluate(x, drive, src["t"], tran_ctx, held)
@@ -1089,12 +1213,15 @@ class MNACircuit:
                 except (np.linalg.LinAlgError, ArithmeticError) as e:
                     why = str(e)
                     return x, state, np.inf, it, False
-                step = float(abs(dx).max())
-                if equations.settled(kcl_err, step):
+                if equations.settled(kcl_err, float(abs(dx).max())):
+                    return x, state, kcl_err, it, True
+                size = float((abs(dx) / np.maximum(1.0, abs(x))).max())       # each unknown by its own size: a large one must not excuse the others
+                least, stale = (size, 0) if it == 1 or size < least else (least, stale + 1)
+                if stale >= STALE and kcl_err < DRIFT and size < 1e-9:       # as at the end: more steps would only move the rounding about
                     return x, state, kcl_err, it, True
                 x = eq.limit(x, dx, _pnjlim)
             # Rounding can hold a circuit with large currents above those limits: then the steps have to be of its size.
-            return x, state, kcl_err, iters, kcl_err < DRIFT and step < 1e-9 * max(1.0, float(np.max(np.abs(x))))
+            return x, state, kcl_err, iters, kcl_err < DRIFT and size < 1e-9
 
         found = newton(np.zeros(self.dim) if x_init is None else x_init.copy(), max_iter, t=t, overrides=dc_overrides)
         if not found[-1] and tran_ctx is None:
